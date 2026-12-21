@@ -20,8 +20,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,11 +60,9 @@ fun ThumbnailBottomSheet(
 ) {
     val colors = LocalMulberryColors.current
 
-    ModalBottomSheet(
+    com.example.ui.components.LiquidGlassModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.surface,
-        contentColor = colors.textPrimary,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
         ThumbnailSheetContent(
@@ -131,7 +127,7 @@ fun ThumbnailSheetContent(
 
             IconButton(onClick = onDismiss) {
                 Icon(
-                    imageVector = Icons.Default.Close,
+                    imageVector = com.example.ui.components.FluentIcons.Dismiss24Regular,
                     contentDescription = "Close Thumbnails",
                     tint = colors.textPrimary,
                     modifier = Modifier.size(22.dp)

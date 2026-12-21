@@ -41,6 +41,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import com.example.ui.components.LiquidGlassButton
+import com.example.ui.components.LiquidGlassOutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SheetState
@@ -203,11 +205,10 @@ fun ScheduleSessionSheet(
         currentStep = ScheduleSheetStep.CONFIG
     }
 
-    ModalBottomSheet(
+    com.example.ui.components.LiquidGlassModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = colors.surface,
         modifier = Modifier.testTag("schedule_session_sheet")
     ) {
         AnimatedContent(
@@ -540,7 +541,7 @@ fun ScheduleSessionSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             // Time Button (Opens Native TimePickerDialog)
-                            OutlinedButton(
+                            LiquidGlassOutlinedButton(
                                 onClick = {
                                     TimePickerDialog(
                                         context,
@@ -574,7 +575,7 @@ fun ScheduleSessionSheet(
                             }
 
                             // Expressive Reminder Offset Selector
-                            OutlinedButton(
+                            LiquidGlassOutlinedButton(
                                 onClick = { showReminderPickerSheet = true },
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
@@ -644,9 +645,9 @@ fun ScheduleSessionSheet(
                         Spacer(modifier = Modifier.height(26.dp))
 
                         // 6. Submit Button
-                        Button(
+                        LiquidGlassButton(
                             onClick = {
-                                val book = selectedBook ?: return@Button
+                                val book = selectedBook ?: return@LiquidGlassButton
                                 val finalStart = startPage.coerceAtLeast(1)
                                 val finalEnd = endPage.coerceAtLeast(finalStart)
                                 onSchedule(
@@ -661,10 +662,6 @@ fun ScheduleSessionSheet(
                             },
                             enabled = selectedBook != null,
                             shape = RoundedCornerShape(18.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.primary,
-                                contentColor = colors.onPrimary
-                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
@@ -685,19 +682,14 @@ fun ScheduleSessionSheet(
 
                         if (existingSession != null && onDelete != null) {
                             Spacer(modifier = Modifier.height(12.dp))
-                            OutlinedButton(
+                            LiquidGlassOutlinedButton(
                                 onClick = {
                                     onDelete(existingSession.id)
                                     onDismiss()
                                 },
                                 shape = RoundedCornerShape(18.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
-                                ),
-                                border = androidx.compose.foundation.BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-                                ),
+                                tintOverride = MaterialTheme.colorScheme.error.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
+                                contentColor = MaterialTheme.colorScheme.error,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(48.dp)
@@ -1003,11 +995,10 @@ private fun ReminderOffsetSheet(
         )
     }
 
-    ModalBottomSheet(
+    com.example.ui.components.LiquidGlassModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = colors.surface,
         modifier = Modifier.testTag("reminder_offset_sheet")
     ) {
         Column(
@@ -1143,13 +1134,9 @@ private fun ReminderOffsetSheet(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            Button(
+            LiquidGlassButton(
                 onClick = { onSelect(selectedMinutes) },
                 shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary
-                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)

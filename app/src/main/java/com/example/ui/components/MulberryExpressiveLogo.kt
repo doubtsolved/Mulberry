@@ -146,7 +146,7 @@ fun MulberryProfileAvatar(
 
     var boxModifier = modifier
         .size(size)
-        .then(if (onClick != null) Modifier.fluidGlassPressEffect(onClick = onClick) else Modifier)
+        .then(if (onClick != null) Modifier.liquidGlassPress(onClick = onClick) else Modifier)
         .clip(shape)
         .background(colors.primary.copy(alpha = 0.14f))
 
@@ -204,7 +204,7 @@ fun MulberryUnifiedHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (showGlassBackground) Modifier.refractiveHeaderGlass() else Modifier)
+            .then(if (showGlassBackground) Modifier.liquidGlassHeader() else Modifier)
             .then(modifier)
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         horizontalArrangement = Arrangement.SpaceBetween,

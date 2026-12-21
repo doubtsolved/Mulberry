@@ -306,7 +306,7 @@ fun SinglePagePdfViewer(
         }
     }
 
-    val initialSpreadIndex = remember {
+    val initialSpreadIndex = remember(initialPage) {
         DualSpreadCalculator.pageIndexToSpreadIndex(
             pageIndex = initialPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0)),
             totalPages = pageCount,
@@ -347,8 +347,17 @@ fun SinglePagePdfViewer(
 
     // Report page changes to caller
     LaunchedEffect(currentSpread.leftPageIndex, currentSpread.rightPageIndex) {
-        activeAnchorPageIndex = currentSpread.leftPageIndex
-        onPageChanged(currentSpread.leftPageIndex)
+        val reportedPageIndex = if (
+            isDualPageActive &&
+            currentSpread.rightPageIndex != null &&
+            activeAnchorPageIndex == currentSpread.rightPageIndex
+        ) {
+            currentSpread.rightPageIndex
+        } else {
+            currentSpread.leftPageIndex
+        }
+        activeAnchorPageIndex = reportedPageIndex
+        onPageChanged(reportedPageIndex)
         onSpreadPagesVisited(currentSpread.leftPageIndex, currentSpread.rightPageIndex)
         // Reset zoom state on spread turn
         isCurrentPageZoomed = false
@@ -358,6 +367,7 @@ fun SinglePagePdfViewer(
     LaunchedEffect(targetPageJump) {
         if (targetPageJump in 0 until pageCount) {
             activeAnchorPageIndex = targetPageJump
+            onPageChanged(targetPageJump)
             val targetSpread = DualSpreadCalculator.pageIndexToSpreadIndex(
                 pageIndex = targetPageJump,
                 totalPages = pageCount,

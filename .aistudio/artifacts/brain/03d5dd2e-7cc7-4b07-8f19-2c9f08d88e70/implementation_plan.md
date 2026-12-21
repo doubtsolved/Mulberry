@@ -1,114 +1,134 @@
-# Redesign "Contribute to Mulberry" Modal Sheet
+# Unified Reading Progress & Telemetry via `reading_history.json`
 
-Update the **Contribute to Mulberry** bottom sheet modal to match the new grouped layout, copy, and action routing across all entry points in the app (Settings and Announcement Carousel `OPEN_CONTRIBUTE` actions), using Microsoft Fluent vector icons exclusively.
+This plan resolves all reading progress loss, race conditions, and state desynchronization bugs when opening a book, turning pages, closing the reader, and reopening the app later, while consolidating all overlapping progress stores exclusively into `/sdcard/Mulberry/reading_history.json`.
 
 ## User Review & Critical Decisions
 
 > [!IMPORTANT]
-> **Cross-App Synchronization & Fluent Iconography**:
-> - **No Emojis**: All leading icons use Microsoft Fluent 24dp vector icons (`DrinkCoffee24Regular`, `ArrowUpload24Regular` / `DocumentAdd24Regular`, `Code24Regular`, `Send24Regular`, and `Share24Regular`).
-> - **Unified Modal Across App**: Both the Settings screen ("Contribute to Mulberry" row) and the Library Shelf (`OPEN_CONTRIBUTE` banner action) will render this single shared modal component so behavior and UI stay strictly synchronized.
-> - **External PDF Reader Workflow**: Selecting a PDF via **Contribute resources** opens the chosen file directly inside `ReaderActivity` as an external PDF (`Intent.ACTION_VIEW` with read URI permission), triggering the built-in reader preview and "Add to Desk / Contribute to Community" workflow.
+> The following architectural decisions were confirmed with you and govern this implementation:
+
+- **Confirmed Decision 1 (Single Source of Truth)**: Keep `/sdcard/Mulberry/.history/collection.json` strictly for user collections, deprecate all overlapping progress files (`reading_progress.json`, `activity_events.json`, `library_state.json`, and `study_analytics_metrics.json`), and unify all reading progress and session history exclusively in `/sdcard/Mulberry/reading_history.json`.
+- **Confirmed Decision 2 (Unified Dashboard & Weekly Stats)**: Drive all book resume pages, progress percentages, Study Dashboard metrics (streak, total time, velocity, daily/subject breakdown, recent sessions), and Desk weekly reading stats directly from `/sdcard/Mulberry/reading_history.json`.
+- **Confirmed Decision 3 (Debounced + Non-Cancellable Persistence)**: Auto-save current page progress (debounced on page changes) while reading and guarantee final state & session telemetry writes on reader pause/exit using an application-scoped non-cancellable coroutine with mutex synchronization.
 
 ---
 
 ## 1. Overview & Core Concept
 
-- **What It Does**: Replaces the legacy 3-section Contribute sheet with a streamlined, scrollable bottom sheet featuring a standalone support card (**Buy me a coffee**) and two grouped cards (**CONTRIBUTE** and **STAY CONNECTED**).
-- **Target Audience**: Medical students using Mulberry who want to support development via UPI, contribute textbooks/notes/PYQs through the built-in PDF reader, report issues on GitHub, join the Telegram support channel, or share the app with classmates.
-- **Key Value**: Makes contributing PDFs seamless by previewing them immediately in Mulberry's native PDF reader as an external PDF, while providing direct one-tap intents for UPI, GitHub, Telegram, and sharing.
+- **What It Does**: Eliminates five root-cause bugs that caused reading progress to reset or fail to persist across reader closes and app restarts, and replaces four competing JSON/DB progress trackers with a single reactive, mutex-guarded engine backed by `/sdcard/Mulberry/reading_history.json`.
+- **Target Audience / Persona**: Medical students using Mulberry to read textbooks and notes across multiple study sessions who expect their exact page position, progress bars, weekly goals, and study analytics to remain 100% accurate and synchronized everywhere in the app.
+- **Key Value**:
+  - **Zero Page Loss on Exit or App Restart**: Books always reopen at the exact page last read—even if the user swipes back quickly, backgrounds the app, or force-closes and reopens the app later.
+  - **Cross-App Reactive Sync**: Updating progress in the PDF reader immediately updates the reactive `readingHistoryFlow` and syncs Room's `BookEntity` cache so Desk Shelf cards, Library cards, Continue Reading, Weekly Progress, and Study Hub Metrics reflect the change without delay or duplication.
 
 ---
 
-## 2. User Experience & Visual Design
+## 2. Root-Cause Bugs Identified & Visual/UX Impact
 
-### Layout & Visual Hierarchy
-```
-├──────────────────────────────────────────────┤
-│                    ━━━                       │
-│                                              │
-│  Help Mulberry grow                          │
-│  Keep the library free, open, and growing.   │
-│                                              │
-│  ┌────────────────────────────────────────┐  │
-│  │  [Coffee Icon]  Buy me a coffee     ›  │  │
-│  │                 Fuel late-night fixes  │  │
-│  │                 and new resources.     │  │
-│  └────────────────────────────────────────┘  │
-│                                              │
-│  C O N T R I B U T E                        │
-│  ┌────────────────────────────────────────┐  │
-│  │  [Upload Icon]  Contribute resources › │  │
-│  │                 Share books, notes &   │  │
-│  │                 PYQs                   │  │
-│  │  ────────────────────────────────────  │  │
-│  │  [Code Icon]    GitHub repository   ›  │  │
-│  │                 Report issues or help  │  │
-│  │                 build Mulberry         │  │
-│  └────────────────────────────────────────┘  │
-│                                              │
-│  S T A Y   C O N N E C T E D                │
-│  ┌────────────────────────────────────────┐  │
-│  │  [Send Icon]    Telegram channel    ›  │  │
-│  │                 Stay Updated           │  │
-│  │  ────────────────────────────────────  │  │
-│  │  [Share Icon]   Share Mulberry      ›  │  │
-│  │                 Share the latest       │  │
-│  │                 release with classmates│  │
-│  └────────────────────────────────────────┘  │
-└──────────────────────────────────────────────┘
-```
+### Root-Cause Bugs Found in Reading Progress Flow
+1. **Cancelled Coroutine & Duplicate Race on Reader Close**:
+   - Pressing Back or the TopBar Back button in `ReaderActivity` called `saveReadingProgress()` and immediately called `finish()`, which triggered `onPause()` -> `saveReadingProgress()` a second time, followed milliseconds later by `onDestroy()`.
+   - Because `saveReadingProgress()` ran inside `lifecycleScope.launch(Dispatchers.IO)`, two uncoordinated coroutines raced to write `reading_history.json` while `onDestroy()` cancelled `lifecycleScope` mid-write.
+   - Furthermore, when `saveReadingProgress()` ran inside `handleOnBackPressed()` before `onPause()`, `resumeTimestamp` had not yet been folded into `accumulatedActiveSeconds`, resulting in `0s` duration logs or double-counted deltas.
+2. **Missing `bookSlug` When Opening Books from Desk or Library**:
+   - `ReaderActivity.launch(...)` only passed `bookPath`, `bookTitle`, and `bookId`, omitting `EXTRA_BOOK_SLUG`.
+   - When `ReaderActivity` opened a book (or saved progress), if `bookId` lookup failed or had a blank slug, `effectiveSlug` resolved to `""`, causing `recordReadingActivity()` to silently abort without writing to `/sdcard/Mulberry/reading_history.json`.
+3. **Reader Restored Page from Stale DB Instead of `reading_history.json`**:
+   - On book open, `startAsyncPreparation()` only queried Room `bookDao` instead of checking `/sdcard/Mulberry/reading_history.json` first.
+   - On app reopen, `CatalogSyncEngine.reconcileCatalogWithDatabase()` and `MulberryStorageManager.syncDiskWithDatabase()` synced `.bin` files and catalog metadata without hydrating `lastReadPage`, `progressPercent`, or `lastReadTimestamp` from `/sdcard/Mulberry/reading_history.json`.
+   - Even worse, `VaultMetadataManager.hydrateDatabaseFromMetadata()` overwrote book progress from legacy `.mulberry/library_state.json`, and `MulberryStorageManager.loadDownloadedBooks()` hardcoded `lastReadPage = 1, progressPercent = 0`.
+4. **Initial Page Overwrite Race in `SinglePagePdfViewer`**:
+   - `SinglePagePdfViewer` initialized `pagerState` using an unkeyed `remember { ... }` block before `pageCount` was finalized, and its `LaunchedEffect(currentSpread.leftPageIndex, currentSpread.rightPageIndex)` immediately emitted `onPageChanged(0)` before jumping to the restored page, resetting `currentSinglePage` back to page 1.
+5. **Disconnected & Seeded Fake Metrics in `StudyMetricsManager`**:
+   - `StudyMetricsManager` read from a separate internal `study_analytics_metrics.json` seeded with hardcoded fake demo data (e.g., 18h 40m, Robbins Pathology) and was never called by `ReaderActivity`.
 
-- **Header**:
-  - Title: `Help Mulberry grow` (`PoppinsFamily`, `FontWeight.Bold`, `20.sp`, `colors.textPrimary`)
-  - Subtitle: `Keep the library free, open, and growing.` (`InterFamily`, `13.sp`, `colors.textSecondary`)
-- **Section Headers**:
-  - `CONTRIBUTE` and `STAY CONNECTED` styled with wide letter spacing (`letterSpacing = 2.5.sp`, `InterFamily`, `FontWeight.SemiBold`, `11.5.sp`, `colors.primary`).
-- **Cards & Dividers**:
-  - `RoundedCornerShape(16.dp)` cards with `colors.surfaceCard` background and `1.dp` `colors.borderSubtle` border.
-  - Multi-item cards (`CONTRIBUTE` and `STAY CONNECTED`) separate rows with a subtle `0.5.dp` horizontal divider (`colors.borderSubtle.copy(alpha = 0.6f)`).
-  - Each row features a `40.dp` circular icon container (`colors.primary.copy(alpha = 0.12f)`), a Microsoft Fluent 24dp vector icon tinted with `colors.primary`, title + subtitle text column, and a trailing `FluentIcons.ChevronRight16Regular`.
+### User Experience & Visual Design Continuity
+- **Aesthetic & Iconography**: Preserves the existing Mulberry theme palettes (`OLDED`, `PAPER`, `MIDNIGHT`, `FOREST`, `ESPRESSO`, `DUSK`) and uses **Microsoft Fluent Icons** (`FluentIcons`) exclusively across all components (zero emojis).
+- **Truthful Study Dashboard & Shelf Cards**:
+  - Shelf and Library book cards display real-time `Page X of Y` and progress bars hydrated from `/sdcard/Mulberry/reading_history.json`.
+  - Study Hub & Metrics (`StudyDashboardScreen`) displays truthful student metrics (total study time, active day streak, reading velocity, 7-day consistency matrix, subject breakdown, and recent study sessions) computed live from `/sdcard/Mulberry/reading_history.json`.
 
 ---
 
-## 3. Key Product Decisions & Action Routing
+## 3. Key Product Decisions & Trade-Offs
 
-1. **Buy me a coffee (`7029279707@upi`)**:
-   - Launches an Android `Intent(Intent.ACTION_VIEW, Uri.parse("upi://pay?pa=7029279707@upi&pn=Mulberry&cu=INR"))`.
-   - If no UPI payment app is installed on the device, copies `7029279707@upi` to the clipboard and shows a toast (`"UPI ID (7029279707@upi) copied to clipboard"`).
-2. **Contribute resources (External PDF in Built-in Reader)**:
-   - Launches the system file manager PDF selector (`ActivityResultContracts.OpenDocument` for `arrayOf("application/pdf")`).
-   - Upon selecting a PDF `Uri`, grants read permission and launches `ReaderActivity` with `Intent.ACTION_VIEW` and `data = uri`.
-   - `ReaderActivity.handleExternalPdfUri(uri)` automatically loads the PDF as an external document with the top banner/menu to add to Desk and contribute to the Mulberry Community Library.
-3. **GitHub repository**:
-   - Opens `https://github.com/doubtsolved/Mulberry` via `Intent.ACTION_VIEW`.
-4. **Telegram channel (`t.me/mulberrysupport`)**:
-   - Attempts to open `tg://resolve?domain=mulberrysupport` (or `https://t.me/mulberrysupport` targeted at installed Telegram clients `org.telegram.messenger` / `org.thunderdog.challegram`), and falls back seamlessly to opening `https://t.me/mulberrysupport` in the browser.
-5. **Share Mulberry**:
-   - Launches the Android system share sheet (`Intent.ACTION_SEND`) with the latest release link (`https://github.com/doubtsolved/Mulberry/releases/latest`).
+- **Decision 1: Mutex-Protected Application Scope for `reading_history.json`**
+  - *Chosen Approach*: Centralize all reads and writes to `/sdcard/Mulberry/reading_history.json` inside `MulberryStorageManager` using a process-wide `Mutex`, an application-scoped `CoroutineScope(SupervisorJob() + Dispatchers.IO)`, and a reactive `StateFlow<ReadingHistoryIndex>`.
+  - *Why*: Guarantees that closing `ReaderActivity` never cancels an in-flight disk write and eliminates concurrent read-modify-write corruption.
+  - *Alternatives Considered*: Keeping `lifecycleScope` in `ReaderActivity`—rejected because Activity destruction cancels pending IO coroutines.
+- **Decision 2: Distinguish Checkpoint Page Updates vs. Session Activity Logs**
+  - *Chosen Approach*:
+    - While turning pages, a debounced (800ms) checkpoint updates the book's `BookReadingState` (`lastReadPage`, `totalPages`, `progressPercent`, `lastReadEpochMillis`) in `/sdcard/Mulberry/reading_history.json` and Room DB without spamming `logs`.
+    - On `onPause()` / reader close, a single idempotent session flush folds the unrecorded active elapsed seconds and newly visited pages into `BookReadingState.totalTimeSeconds` and appends/updates the session's `ReadingActivityLog` entry in `/sdcard/Mulberry/reading_history.json`.
+  - *Why*: Prevents duplicate log entries when pausing/resuming or pressing Back while ensuring the current page is always saved even if the process is killed mid-session.
+- **Decision 3: Reactive Hydration Across Room DB, Desk, and Study Dashboard**
+  - *Chosen Approach*: Whenever `syncDiskWithDatabase()`, `CatalogSyncEngine`, or `loadReadingHistory()` runs—and whenever `ReaderActivity` updates progress—`reading_history.json` hydrates Room's `books` table by slug/title so all existing `Flow<List<BookEntity>>` observers in `MulberryViewModel` and `DeskScheduleViewModel` stay 100% synchronized.
 
 ---
 
-## 4. Technical Architecture & Data Strategy
+## 4. Technical Architecture & Data Strategy *(Technical Reference)*
+
+### Architecture & Data Flow Diagram
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                ContributeSheetContent (Shared)              │
-│   Used by SettingsScreen & LibraryScreen (OPEN_CONTRIBUTE)  │
-└───────────────┬─────────────────────────────┬───────────────┘
-                │                             │
-     ┌──────────▼──────────┐       ┌──────────▼──────────┐
-     │  PDF Document Picker │       │   External Intents  │
-     │  (application/pdf)   │       │  • UPI: 7029279707  │
-     └──────────┬──────────┘       │  • GitHub Repo      │
-                │                  │  • Telegram Support │
-     ┌──────────▼──────────┐       │  • Share Release    │
-     │   ReaderActivity    │       └─────────────────────┘
-     │ (ACTION_VIEW + Uri) │
-     │ Opens as External   │
-     │ PDF with Contribute │
-     └─────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────┐
+│                   /sdcard/Mulberry/reading_history.json                    │
+│  ┌──────────────────────────────────┐  ┌────────────────────────────────┐  │
+│  │ books: List<BookReadingState>    │  │ logs: List<ReadingActivityLog> │  │
+│  │ • bookSlug, bookTitle, subject   │  │ • logId, sessionId, bookSlug   │  │
+│  │ • lastReadPage, totalPages       │  │ • startedAt, endedAt, duration │  │
+│  │ • progressPercent, lastReadEpoch │  │ • startPage, endPage, visited  │  │
+│  │ • totalTimeSeconds               │  └────────────────────────────────┘  │
+│  └──────────────────────────────────┘                                      │
+└───────────────────▲────────────────────────────────────┬───────────────────┘
+                    │ Atomic Write (Mutex + AppScope)    │ Reactive StateFlow
+                    │ & Canonical Read                   ▼
+┌───────────────────┴────────────────────────────────────────────────────────┐
+│              MulberryStorageManager (Unified History Engine)               │
+│  • readingHistoryFlow: StateFlow<ReadingHistoryIndex>                      │
+│  • updateBookPageProgress()  [Debounced 800ms on page turn + Room sync]    │
+│  • flushReadingSession()     [Idempotent onPause/exit + Room & Plan sync]  │
+│  • syncDiskWithDatabase()    [Hydrates Room BookEntity from history JSON]  │
+└───────▲──────────────────────┬─────────────────────────┬───────────────────┘
+        │                      │                         │
+        │ Page Turn & Exit     │ Hydrated Book Flows     │ Derived Metrics
+        ▼                      ▼                         ▼
+┌───────────────────┐  ┌───────────────────────┐  ┌──────────────────────────┐
+│  ReaderActivity   │  │ Desk & Library Views  │  │  StudyMetricsManager &   │
+│  & PdfViewer      │  │ • DeskScheduleVM      │  │  ScheduleRepository      │
+│ • Deterministic   │  │ • MulberryViewModel   │  │ • Streak, Velocity,      │
+│   canonical slug  │  │ • Resume Page Badges  │  │   7-Day Matrix, Subjects │
+│ • Restores page   │  │ • Continue Reading    │  │ • Weekly Completed Pages │
+│   from JSON first │  │   & Shelf Progress    │  │   & Minutes from JSON    │
+└───────────────────┘  └───────────────────────┘  └──────────────────────────┘
 ```
 
-- **Icon Addition**: Add `DrinkCoffee24Regular` to `FluentIcons` using clean vector strokes matching the existing 24dp Fluent icon set.
-- **Shared Composable**: Expose `ContributeSheetContent(onDismiss: () -> Unit, onContributeResourcesClick: () -> Unit)` so both `SettingsScreen` and `LibraryScreen` invoke the exact same UI and PDF picker -> `ReaderActivity` external PDF launch pipeline.
+### Data Model & Canonical Key Strategy
+- **Canonical `bookSlug` Resolution**:
+  - Every book opened in `ReaderActivity` resolves a deterministic `bookSlug` in priority order:
+    1. Explicit `EXTRA_BOOK_SLUG` passed from `DeskRootScreen`, `LibraryScreen`, or `MainActivity`.
+    2. Room `BookEntity.slug` matched by `bookId`, `binFilePath`, `uriString`, or `title`.
+    3. File name without extension (for `/sdcard/Mulberry/<slug>.bin` or external PDFs) slugified consistently.
+- **`ReadingHistoryIndex` (`/sdcard/Mulberry/reading_history.json`)**:
+  - `books`: Holds the latest `BookReadingState` per `bookSlug` (`lastReadPage`, `totalPages`, `progressPercent`, `lastReadEpochMillis`, `totalTimeSeconds`, `bookTitle`, `subject`).
+  - `logs`: Holds chronological `ReadingActivityLog` entries (`logId`, `sessionId`, `bookSlug`, `bookTitle`, `subject`, `startedAtEpochMillis`, `endedAtEpochMillis`, `durationSeconds`, `startPage`, `endPage`, `pagesVisitedCount`).
+
+### Interactive Component & State Mapping
+1. **Opening a Book (`DeskRootScreen`, `LibraryScreen`, `MainActivity` -> `ReaderActivity` -> `SinglePagePdfViewer`)**:
+   - All `ReaderActivity.launch()` call sites pass `bookSlug = book.slug`.
+   - `ReaderActivity.startAsyncPreparation()` loads the book's state from `MulberryStorageManager.getBookReadingState(context, effectiveSlug, bookTitle)` (falling back to Room DB only if not yet in `reading_history.json`).
+   - If not launching a scheduled session with an explicit `sessionStartPage`, `ReaderActivity` sets `currentSinglePage` and `singlePageTargetJump` to `(savedPage - 1).coerceIn(0, detectedPageCount - 1)` before transitioning `readerLoadState` to `Ready`.
+   - `SinglePagePdfViewer` keys `initialSpreadIndex` and `activeAnchorPageIndex` properly on `initialPage` and `pageCount`, and suppresses premature page-0 emissions while syncing to `initialPage`.
+2. **Turning Pages (`SinglePagePdfViewer` -> `ReaderActivity`)**:
+   - When the user navigates to a new page/spread, `ReaderActivity` updates `currentSinglePage`, records visited page numbers in `visitedPages`, and triggers a debounced (800ms) call to `MulberryStorageManager.updateBookPageProgress(...)`.
+   - In dual-page spread mode, if the restored `initialPage` is the right-hand page of a spread, `currentSinglePage` preserves that exact page unless the user turns to a different spread.
+3. **Pausing / Closing the Reader (`ReaderActivity.onPause` & Back Navigation)**:
+   - Back navigation (`handleOnBackPressed` and TopBar back button) simply calls `flushAndFinish()`, which flushes progress once and calls `finish()`.
+   - `onPause()` folds elapsed time since `resumeTimestamp` into `unflushedActiveSeconds` and invokes `flushReadingProgressAsync()` using `MulberryStorageManager`'s application-scoped coroutine (never cancelled by `onDestroy()`).
+   - Delta tracking (`unflushedActiveSeconds`, `unflushedVisitedPages`, `currentSessionLogId`) ensures that even if `onPause()` is called multiple times during a reading session, time and visited pages are never double-counted or lost.
+4. **Reopening the App & Navigating Across Tabs (`MulberryStorageManager`, `CatalogSyncEngine`, `StudyMetricsManager`, `DeskScheduleViewModel`)**:
+   - `MulberryStorageManager.syncDiskWithDatabase()` and `CatalogSyncEngine.reconcileCatalogWithDatabase()` overlay `lastReadPage`, `progressPercent`, `pageCount`, and `lastReadTimestamp` from `/sdcard/Mulberry/reading_history.json` onto Room `BookEntity` rows so `reading_history.json` always wins.
+   - `VaultMetadataManager` stops overwriting book reading progress from `.mulberry/library_state.json`.
+   - `MulberryHistoryManager` retains only `collection.json` management and delegates any history lookups to `MulberryStorageManager.loadReadingHistory()`.
+   - `StudyMetricsManager` computes `StudyMetricsData` reactively from `MulberryStorageManager.readingHistoryFlow` (`/sdcard/Mulberry/reading_history.json`), removing `study_analytics_metrics.json` and all fake demo sessions.
+   - `DeskScheduleViewModel` derives weekly completed pages and minutes by combining `/sdcard/Mulberry/reading_history.json` logs from the current week with scheduled session status, and reloads `reading_history.json` on resume/refresh.

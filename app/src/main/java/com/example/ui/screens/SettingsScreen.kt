@@ -93,6 +93,8 @@ import com.example.util.StorageMetricsHelper
 import com.example.viewmodel.rootPath
 import com.example.data.model.VaultEntity
 import com.example.ui.components.FluentIcons
+import com.example.ui.components.LiquidGlassButton
+import com.example.ui.components.LiquidGlassOutlinedButton
 import com.example.ui.components.MulberryExpressiveLogo
 import com.example.ui.theme.InterFamily
 import com.example.ui.theme.LocalMulberryColors
@@ -414,11 +416,9 @@ fun SettingsScreen(
         // MODAL BOTTOM SHEETS
         // ============================================================
         if (activeSheet != ActiveSettingsSheet.NONE) {
-            ModalBottomSheet(
+            com.example.ui.components.LiquidGlassModalBottomSheet(
                 onDismissRequest = { activeSheet = ActiveSettingsSheet.NONE },
                 sheetState = sheetState,
-                containerColor = colors.surface,
-                contentColor = colors.textPrimary,
                 shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
             ) {
                 when (activeSheet) {
@@ -631,7 +631,7 @@ fun SettingsScreen(
                     )
                 },
                 confirmButton = {
-                    Button(
+                    LiquidGlassButton(
                         onClick = {
                             val v = vaultToRename
                             if (v != null && renameText.isNotBlank()) {
@@ -641,7 +641,7 @@ fun SettingsScreen(
                             }
                             vaultToRename = null
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         Text("Save", fontFamily = InterFamily)
                     }
@@ -691,7 +691,7 @@ fun SettingsScreen(
                     }
                 },
                 confirmButton = {
-                    Button(
+                    LiquidGlassButton(
                         onClick = {
                             if (importJsonText.isNotBlank()) {
                                 settingsViewModel.importJsonBackup(importJsonText.trim()) { success ->
@@ -705,7 +705,7 @@ fun SettingsScreen(
                             showImportDialog = false
                             importJsonText = ""
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         Text("Restore", fontFamily = InterFamily)
                     }
@@ -977,10 +977,9 @@ private fun VaultsSheetContent(
             }
         }
 
-        Button(
+        LiquidGlassButton(
             onClick = onBindNew,
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Icon(
@@ -1418,10 +1417,9 @@ private fun SyncOptionsSheetContent(
             }
         }
 
-        Button(
+        LiquidGlassButton(
             onClick = onForceReindex,
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Force Full Vault Re-scan Now", fontFamily = PoppinsFamily, fontWeight = FontWeight.Medium)
@@ -1453,10 +1451,9 @@ private fun DataPortabilitySheetContent(
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
+            LiquidGlassButton(
                 onClick = onExportZipBackup,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
@@ -1473,11 +1470,9 @@ private fun DataPortabilitySheetContent(
                 )
             }
 
-            Button(
+            LiquidGlassOutlinedButton(
                 onClick = onRestoreZipBackup,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceCard),
-                border = BorderStroke(1.dp, colors.borderSubtle),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
@@ -1590,10 +1585,11 @@ private fun StorageCacheSheetContent(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
+            LiquidGlassButton(
                 onClick = onClearCache,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accentDanger),
+                shape = RoundedCornerShape(14.dp),
+                tintOverride = colors.accentDanger.copy(alpha = 0.86f),
+                contentColor = Color.White,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Clear Cache", fontFamily = PoppinsFamily, fontWeight = FontWeight.Medium)
@@ -1721,10 +1717,9 @@ private fun AboutSheetContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            OutlinedButton(
+            LiquidGlassOutlinedButton(
                 onClick = onSendFeedback,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, colors.borderSubtle),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
@@ -1745,10 +1740,9 @@ private fun AboutSheetContent(
                 )
             }
 
-            OutlinedButton(
+            LiquidGlassOutlinedButton(
                 onClick = onOpenGitHub,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, colors.borderSubtle),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)

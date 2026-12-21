@@ -116,12 +116,11 @@ fun UpdateBottomSheet(
         label = "pulse_glow"
     )
 
-    ModalBottomSheet(
+    LiquidGlassModalBottomSheet(
         onDismissRequest = handleDismiss,
         sheetState = sheetState,
-        containerColor = colors.surface,
-        contentColor = colors.textPrimary,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        surfaceAlphaOverride = if (colors.isDark) 0.84f else 0.88f,
         dragHandle = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -445,14 +444,14 @@ private fun StateAChangelog(
                 .padding(top = 4.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            OutlinedButton(
+            LiquidGlassOutlinedButton(
                 onClick = onLater,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .testTag("update_later_button"),
-                shape = RoundedCornerShape(12.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle)
+                shape = RoundedCornerShape(14.dp),
+                contentColor = colors.textSecondary
             ) {
                 Text(
                     text = "Later",
@@ -463,14 +462,13 @@ private fun StateAChangelog(
                 )
             }
 
-            Button(
+            LiquidGlassButton(
                 onClick = onUpdateNow,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .testTag("update_now_button"),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Text(
                     text = "Update Now",
@@ -579,14 +577,14 @@ private fun StateBDownloading(
                 .padding(top = 4.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            OutlinedButton(
+            LiquidGlassOutlinedButton(
                 onClick = onCancel,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .testTag("cancel_download_button"),
-                shape = RoundedCornerShape(12.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle)
+                shape = RoundedCornerShape(14.dp),
+                contentColor = colors.textSecondary
             ) {
                 Text(
                     text = "Cancel",
@@ -597,17 +595,14 @@ private fun StateBDownloading(
                 )
             }
 
-            Button(
+            LiquidGlassButton(
                 onClick = {},
                 enabled = false,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    disabledContainerColor = colors.primary.copy(alpha = 0.5f),
-                    disabledContentColor = colors.onPrimary.copy(alpha = 0.7f)
-                )
+                shape = RoundedCornerShape(14.dp),
+                contentColor = colors.onPrimary.copy(alpha = 0.7f)
             ) {
                 Text(
                     text = "Downloading...",
@@ -678,14 +673,14 @@ private fun StateCReadyToInstall(
                 .padding(top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            OutlinedButton(
+            LiquidGlassOutlinedButton(
                 onClick = onDismiss,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .testTag("dismiss_install_button"),
-                shape = RoundedCornerShape(12.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle)
+                shape = RoundedCornerShape(14.dp),
+                contentColor = colors.textSecondary
             ) {
                 Text(
                     text = "Dismiss",
@@ -696,14 +691,14 @@ private fun StateCReadyToInstall(
                 )
             }
 
-            Button(
+            LiquidGlassButton(
                 onClick = onInstall,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .testTag("install_now_button"),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accentSuccess)
+                shape = RoundedCornerShape(14.dp),
+                tintOverride = colors.accentSuccess.copy(alpha = 0.88f)
             ) {
                 Text(
                     text = "Install Now",
@@ -775,13 +770,13 @@ private fun StateError(
                 .padding(top = 4.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            OutlinedButton(
+            LiquidGlassOutlinedButton(
                 onClick = onDismiss,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle)
+                shape = RoundedCornerShape(14.dp),
+                contentColor = colors.textSecondary
             ) {
                 Text(
                     text = "Close",
@@ -792,13 +787,12 @@ private fun StateError(
                 )
             }
 
-            Button(
+            LiquidGlassButton(
                 onClick = onRetry,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Text(
                     text = "Try Again",

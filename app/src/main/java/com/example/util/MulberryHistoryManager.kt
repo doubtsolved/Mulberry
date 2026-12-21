@@ -116,34 +116,48 @@ object MulberryHistoryManager {
     }
 
     /**
-     * Loads the history index synchronously from disk.
+     * Maps /sdcard/Mulberry/reading_history.json into ActivityEventsIndex for backwards compatibility.
      */
     fun loadHistoryIndex(context: Context): ActivityEventsIndex {
-        val file = getHistoryJsonFile(context)
-        if (!file.exists() || file.length() == 0L) {
-            val empty = ActivityEventsIndex(
-                storageDirectory = getHistoryDirectory(context).absolutePath
+        // Clean up legacy activity_events.json if it still exists
+        runCatching {
+            val legacyFile = getHistoryJsonFile(context)
+            if (legacyFile.exists()) legacyFile.delete()
+        }
+        val readingHistory = MulberryStorageManager.loadReadingHistory(context)
+        val booksBySlug = readingHistory.books.associateBy { it.bookSlug }
+        val mappedEvents = readingHistory.logs.map { log ->
+            val bookState = booksBySlug[log.bookSlug]
+            val totalPages = (bookState?.totalPages ?: 1).coerceAtLeast(1)
+            val endPage = log.endPage.coerceAtLeast(1)
+            val percent = ((endPage.toFloat() / totalPages.toFloat()) * 100f).toInt().coerceIn(0, 100)
+            val ts = if (log.endedAtEpochMillis > 0L) log.endedAtEpochMillis else log.startedAtEpochMillis
+            UserMovementEvent(
+                id = log.logId,
+                eventType = "READING_PROGRESS",
+                timestamp = ts,
+                bookSlug = log.bookSlug,
+                bookTitle = log.bookTitle,
+                bookSubject = log.subject.ifEmpty { bookState?.subject ?: "Medical" },
+                page = endPage,
+                totalPages = totalPages,
+                progressPercent = percent,
+                durationMinutes = (log.durationSeconds / 60L).toInt().coerceAtLeast(if (log.durationSeconds > 0L) 1 else 0),
+                durationSeconds = log.durationSeconds
             )
-            _historyFlow.value = empty
-            return empty
         }
-        return try {
-            FileReader(file).use { reader ->
-                val index = gson.fromJson(reader, ActivityEventsIndex::class.java)
-                    ?: ActivityEventsIndex(storageDirectory = getHistoryDirectory(context).absolutePath)
-                _historyFlow.value = index
-                index
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed reading history index: ${e.message}", e)
-            val fallback = ActivityEventsIndex(storageDirectory = getHistoryDirectory(context).absolutePath)
-            _historyFlow.value = fallback
-            fallback
-        }
+        val mappedIndex = ActivityEventsIndex(
+            storageDirectory = MulberryStorageManager.getMulberryDirectory(context).absolutePath,
+            updatedAt = readingHistory.updatedAt,
+            totalEvents = mappedEvents.size,
+            events = mappedEvents
+        )
+        _historyFlow.value = mappedIndex
+        return mappedIndex
     }
 
     /**
-     * Records a new activity/movement event and writes atomically to /sdcard/Mulberry/.history/activity_events.json
+     * Records reading progress/activity directly to /sdcard/Mulberry/reading_history.json.
      */
     suspend fun recordMovement(
         context: Context,
@@ -156,89 +170,78 @@ object MulberryHistoryManager {
         extraMetadata: Map<String, String> = emptyMap()
     ) = withContext(Dispatchers.IO) {
         try {
-            val current = loadHistoryIndex(context)
-            val totalPages = book?.pageCount ?: 0
-            val percent = if (totalPages > 0) ((page.toFloat() / totalPages.toFloat()) * 100f).toInt().coerceIn(0, 100) else 0
-            val effSeconds = if (durationSeconds > 0L) durationSeconds else (durationMinutes * 60L)
-            val effMinutes = if (durationMinutes > 0) durationMinutes else (effSeconds / 60L).toInt().coerceAtLeast(1)
-
-            val event = UserMovementEvent(
-                eventType = eventType,
-                timestamp = System.currentTimeMillis(),
-                bookSlug = book?.slug ?: "",
-                bookTitle = book?.title ?: "",
-                bookAuthor = book?.author ?: "",
-                bookSubject = book?.subject?.takeIf { it.isNotBlank() && !it.equals("General", ignoreCase = true) } ?: "Medical Core",
-                page = page,
-                totalPages = totalPages,
-                progressPercent = percent,
-                durationMinutes = effMinutes,
-                durationSeconds = effSeconds,
-                collectionName = collectionName,
-                metadata = extraMetadata
-            )
-
-            val updatedList = current.events + event
-            val updatedIndex = current.copy(
-                updatedAt = System.currentTimeMillis(),
-                totalEvents = updatedList.size,
-                events = updatedList
-            )
-
-            val file = getHistoryJsonFile(context)
-            val tempFile = File(file.parentFile, "$HISTORY_FILE_NAME.tmp")
-            FileWriter(tempFile).use { writer ->
-                gson.toJson(updatedIndex, writer)
-                writer.flush()
+            if (book != null) {
+                val effectiveSlug = MulberryStorageManager.resolveCanonicalSlug(
+                    slug = book.slug,
+                    title = book.title,
+                    filePath = book.binFilePath.ifEmpty { book.uriString },
+                    bookId = book.id
+                )
+                val targetPage = when {
+                    page > 0 -> page
+                    book.lastReadPage > 0 -> book.lastReadPage
+                    else -> 1
+                }
+                val totalPages = book.pageCount.coerceAtLeast(targetPage).coerceAtLeast(1)
+                val effSeconds = if (durationSeconds > 0L) durationSeconds else (durationMinutes * 60L)
+                if (eventType == "READING_PROGRESS" || eventType == "COMPLETE_SESSION" || effSeconds > 0L || page > 0) {
+                    MulberryStorageManager.recordReadingActivity(
+                        context = context,
+                        bookSlug = effectiveSlug,
+                        bookTitle = book.title,
+                        subject = book.subject,
+                        lastReadPage = targetPage,
+                        totalPages = totalPages,
+                        durationSeconds = effSeconds,
+                        startPage = book.lastReadPage.coerceAtLeast(1),
+                        endPage = targetPage,
+                        pagesVisitedCount = kotlin.math.abs(targetPage - book.lastReadPage.coerceAtLeast(1)) + 1,
+                        sessionId = extraMetadata["sessionId"]
+                    )
+                }
             }
-            if (file.exists()) file.delete()
-            if (!tempFile.renameTo(file)) {
-                tempFile.copyTo(file, overwrite = true)
-                tempFile.delete()
-            }
-
-            _historyFlow.value = updatedIndex
-            Log.d(TAG, "Recorded movement: $eventType for ${book?.title} (subject=${event.bookSubject}, duration=${effSeconds}s)")
+            loadHistoryIndex(context)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to record movement event: ${e.message}", e)
+            Log.e(TAG, "Failed to record movement to reading_history.json: ${e.message}", e)
         }
     }
 
     /**
-     * Discovers recently opened books purely from /sdcard/Mulberry/.history/activity_events.json
+     * Discovers recently opened books directly from /sdcard/Mulberry/reading_history.json
      */
     fun getRecentlyOpenedBooks(context: Context, allBooks: List<BookEntity>): List<BookEntity> {
-        val index = _historyFlow.value ?: loadHistoryIndex(context)
-        val readEvents = index.events
-            .filter { it.bookTitle.isNotBlank() || it.bookSlug.isNotBlank() }
-            .sortedByDescending { it.timestamp }
+        val history = MulberryStorageManager.loadReadingHistory(context)
+        val sortedStates = history.books
+            .filter { it.lastReadEpochMillis > 0L || it.lastReadPage > 0 }
+            .sortedByDescending { it.lastReadEpochMillis }
 
         val seenKeys = mutableSetOf<String>()
         val result = mutableListOf<BookEntity>()
 
-        for (event in readEvents) {
-            val key = event.bookSlug.ifEmpty { event.bookTitle.lowercase().trim() }
+        for (state in sortedStates) {
+            val key = state.bookSlug.ifEmpty { state.bookTitle.lowercase().trim() }
             if (seenKeys.add(key)) {
                 val matched = allBooks.find {
-                    (it.slug.isNotBlank() && it.slug == event.bookSlug) ||
-                    it.title.equals(event.bookTitle, ignoreCase = true)
+                    (it.slug.isNotBlank() && it.slug.equals(state.bookSlug, ignoreCase = true)) ||
+                        it.title.equals(state.bookTitle, ignoreCase = true)
                 }
                 if (matched != null) {
-                    val updated = matched.copy(
-                        lastReadPage = if (event.page > 0) event.page else matched.lastReadPage,
-                        progressPercent = if (event.progressPercent > 0) event.progressPercent else matched.progressPercent
-                    )
-                    result.add(updated)
-                } else if (event.bookTitle.isNotBlank()) {
+                    result.add(MulberryStorageManager.applyReadingHistoryToBook(matched, history))
+                } else if (state.bookTitle.isNotBlank()) {
+                    val total = state.totalPages.coerceAtLeast(1)
+                    val lastPg = state.lastReadPage.coerceIn(1, total)
+                    val pct = ((lastPg.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 100)
                     result.add(
                         BookEntity(
-                            id = (event.bookSlug.hashCode() and 0x7FFFFFFF),
-                            title = event.bookTitle,
-                            author = event.bookAuthor,
-                            subject = event.bookSubject.ifEmpty { "Medical" },
-                            lastReadPage = event.page,
-                            pageCount = event.totalPages.coerceAtLeast(1),
-                            progressPercent = event.progressPercent,
+                            id = (state.bookSlug.hashCode() and 0x7FFFFFFF),
+                            slug = state.bookSlug,
+                            title = state.bookTitle,
+                            author = "",
+                            subject = state.subject.ifEmpty { "Medical" },
+                            lastReadPage = lastPg,
+                            pageCount = total,
+                            progressPercent = pct,
+                            lastReadTimestamp = state.lastReadEpochMillis,
                             isDownloaded = true
                         )
                     )
@@ -249,10 +252,10 @@ object MulberryHistoryManager {
     }
 
     /**
-     * Calculates weekly completed reading minutes solely from history events.
+     * Calculates weekly completed reading minutes directly from /sdcard/Mulberry/reading_history.json.
      */
     fun calculateWeeklyReadingMinutes(context: Context): Int {
-        val index = _historyFlow.value ?: loadHistoryIndex(context)
+        val history = MulberryStorageManager.loadReadingHistory(context)
         val cal = Calendar.getInstance().apply {
             firstDayOfWeek = Calendar.MONDAY
             set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
@@ -263,26 +266,29 @@ object MulberryHistoryManager {
         }
         val startOfWeek = cal.timeInMillis
 
-        return index.events
-            .filter { it.timestamp >= startOfWeek }
-            .sumOf { it.durationMinutes }
+        val totalSeconds = history.logs
+            .filter { (if (it.endedAtEpochMillis > 0L) it.endedAtEpochMillis else it.startedAtEpochMillis) >= startOfWeek }
+            .sumOf { it.durationSeconds }
+        return (totalSeconds / 60L).toInt()
     }
 
     /**
-     * Returns a 7-element boolean array for Mon-Sun representing whether reading occurred on each day of current week.
+     * Returns a 7-element boolean list for Mon-Sun representing whether reading occurred on each day of current week,
+     * derived from /sdcard/Mulberry/reading_history.json.
      */
     fun getWeeklyDayActivity(context: Context): List<Boolean> {
-        val index = _historyFlow.value ?: loadHistoryIndex(context)
-        val cal = Calendar.getInstance()
+        val history = MulberryStorageManager.loadReadingHistory(context)
+        val cal = Calendar.getInstance().apply {
+            firstDayOfWeek = Calendar.MONDAY
+        }
         val currentWeek = cal.get(Calendar.WEEK_OF_YEAR)
         val currentYear = cal.get(Calendar.YEAR)
 
         val daysWithActivity = BooleanArray(7) { false }
 
-        for (event in index.events) {
-            cal.timeInMillis = event.timestamp
+        for (log in history.logs) {
+            cal.timeInMillis = if (log.endedAtEpochMillis > 0L) log.endedAtEpochMillis else log.startedAtEpochMillis
             if (cal.get(Calendar.WEEK_OF_YEAR) == currentWeek && cal.get(Calendar.YEAR) == currentYear) {
-                // Calendar.MONDAY is 2, SUNDAY is 1. Convert to 0=Mon, 1=Tue, ..., 6=Sun
                 val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)
                 val mappedIndex = when (dayOfWeek) {
                     Calendar.MONDAY -> 0
@@ -301,7 +307,7 @@ object MulberryHistoryManager {
     }
 
     /**
-     * Loads custom collections from /sdcard/Mulberry/.history/collections.json
+     * Loads custom collections from /sdcard/Mulberry/.history/collection.json
      * Strictly NO preloaded collections!
      */
     fun loadCollections(context: Context): List<CustomCollectionItem> {
@@ -316,7 +322,6 @@ object MulberryHistoryManager {
             FileReader(file).use { reader ->
                 val index = gson.fromJson(reader, CollectionsIndex::class.java)
                 val rawList = index?.collections ?: emptyList()
-                // Filter out any unwanted preloaded collections ("Must Read" and "Exam Prep")
                 val cleanedList = rawList.filterNot { col ->
                     col.name.equals("Must Read", ignoreCase = true) ||
                     col.name.equals("Exam Prep", ignoreCase = true) ||
@@ -324,20 +329,24 @@ object MulberryHistoryManager {
                     col.id == "d758cefb-81c0-4a8a-a508-708a53942595"
                 }
 
-                // Ensure complete book metadata objects are embedded
                 val downloadedBooks: List<BookEntity> = MulberryStorageManager.loadDownloadedBooks(context)
+                val history = MulberryStorageManager.loadReadingHistory(context)
                 val enrichedList = cleanedList.map { col ->
                     if (col.books.isEmpty() && col.bookSlugs.isNotEmpty()) {
                         val resolvedBooks = downloadedBooks.filter { b: BookEntity ->
                             val slug = b.slug.ifEmpty { "book_${b.id}" }
                             col.bookSlugs.contains(slug) || col.bookSlugs.contains(b.title)
-                        }
+                        }.map { MulberryStorageManager.applyReadingHistoryToBook(it, history) }
                         col.copy(
                             books = resolvedBooks,
                             resourceCount = resolvedBooks.size
                         )
                     } else {
-                        col.copy(resourceCount = if (col.books.isNotEmpty()) col.books.size else col.bookSlugs.size)
+                        val hydratedBooks = col.books.map { MulberryStorageManager.applyReadingHistoryToBook(it, history) }
+                        col.copy(
+                            books = hydratedBooks,
+                            resourceCount = if (hydratedBooks.isNotEmpty()) hydratedBooks.size else col.bookSlugs.size
+                        )
                     }
                 }
 

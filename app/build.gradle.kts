@@ -103,6 +103,7 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
+  implementation(libs.backdrop)
 
   // AndroidX Core & Material XML support
   implementation(libs.androidx.core.ktx)

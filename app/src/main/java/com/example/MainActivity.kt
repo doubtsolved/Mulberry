@@ -74,6 +74,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import android.util.Log
 import com.example.util.RequestNotificationPermissionEffect
+import com.example.ui.components.LocalLiquidGlassBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -326,40 +330,84 @@ fun MulberryApp(viewModel: MulberryViewModel) {
     val isWideScreen = configuration.screenWidthDp >= 600 || isLandscape
 
     val colors = LocalMulberryColors.current
+    val workspaceBackdrop = rememberLayerBackdrop()
+    val ambientBackdrop = rememberLayerBackdrop()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.backgroundGradient)
     ) {
+        // Dedicated non-recursive background layer for rail & edge chrome sampling
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(ambientBackdrop)
+                .background(colors.backgroundGradient)
+        )
+
         if (isWideScreen && showBottomBar) {
             Row(modifier = Modifier.fillMaxSize()) {
-                MulberryNavigationRail(
-                    selectedTab = currentTab,
-                    onTabSelected = { tab ->
-                        viewModel.setTab(tab)
-                        val targetIndex = visibleTabs.indexOf(tab)
-                        if (targetIndex >= 0 && targetIndex != pagerState.currentPage) {
-                            coroutineScope.launch {
-                                pagerState.scrollToPage(targetIndex)
+                CompositionLocalProvider(LocalLiquidGlassBackdrop provides ambientBackdrop) {
+                    MulberryNavigationRail(
+                        selectedTab = currentTab,
+                        onTabSelected = { tab ->
+                            viewModel.setTab(tab)
+                            val targetIndex = visibleTabs.indexOf(tab)
+                            if (targetIndex >= 0 && targetIndex != pagerState.currentPage) {
+                                coroutineScope.launch {
+                                    pagerState.scrollToPage(targetIndex)
+                                }
                             }
-                        }
-                    },
-                    tabs = visibleTabs,
-                    onTabLongClick = { viewModel.openCustomizeTabsSheet() }
-                )
+                        },
+                        tabs = visibleTabs,
+                        onTabLongClick = { viewModel.openCustomizeTabsSheet() }
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                 ) {
-                    HorizontalPager(
-                        state = pagerState,
-                        userScrollEnabled = canSwipeSideways,
-                        modifier = Modifier.fillMaxSize(),
-                        beyondViewportPageCount = 1
-                    ) { pageIndex ->
-                        val tab = visibleTabs.getOrNull(pageIndex) ?: MulberryTab.DESK
+                    CompositionLocalProvider(LocalLiquidGlassBackdrop provides ambientBackdrop) {
+                        HorizontalPager(
+                            state = pagerState,
+                            userScrollEnabled = canSwipeSideways,
+                            modifier = Modifier.fillMaxSize(),
+                            beyondViewportPageCount = 1
+                        ) { pageIndex ->
+                            val tab = visibleTabs.getOrNull(pageIndex) ?: MulberryTab.DESK
+                            when (tab) {
+                                MulberryTab.DESK -> DeskRootScreen(
+                                    modifier = Modifier.fillMaxSize(),
+                                    onDeskAtHomeChanged = { isDeskAtHome = it },
+                                    onNavigateToLibrary = { viewModel.setTab(MulberryTab.LIBRARY) }
+                                )
+                                MulberryTab.LIBRARY -> LibraryScreen(
+                                    viewModel = viewModel,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                MulberryTab.SETTINGS -> SettingsScreen(
+                                    viewModel = viewModel,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                HorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = canSwipeSideways,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layerBackdrop(workspaceBackdrop),
+                    beyondViewportPageCount = 1
+                ) { pageIndex ->
+                    val tab = visibleTabs.getOrNull(pageIndex) ?: MulberryTab.DESK
+                    CompositionLocalProvider(LocalLiquidGlassBackdrop provides ambientBackdrop) {
                         when (tab) {
                             MulberryTab.DESK -> DeskRootScreen(
                                 modifier = Modifier.fillMaxSize(),
@@ -377,49 +425,25 @@ fun MulberryApp(viewModel: MulberryViewModel) {
                         }
                     }
                 }
-            }
-        } else {
-            Box(modifier = Modifier.fillMaxSize()) {
-                HorizontalPager(
-                    state = pagerState,
-                    userScrollEnabled = canSwipeSideways,
-                    modifier = Modifier.fillMaxSize(),
-                    beyondViewportPageCount = 1
-                ) { pageIndex ->
-                    val tab = visibleTabs.getOrNull(pageIndex) ?: MulberryTab.DESK
-                    when (tab) {
-                        MulberryTab.DESK -> DeskRootScreen(
-                            modifier = Modifier.fillMaxSize(),
-                            onDeskAtHomeChanged = { isDeskAtHome = it },
-                            onNavigateToLibrary = { viewModel.setTab(MulberryTab.LIBRARY) }
-                        )
-                        MulberryTab.LIBRARY -> LibraryScreen(
-                            viewModel = viewModel,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        MulberryTab.SETTINGS -> SettingsScreen(
-                            viewModel = viewModel,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
 
                 if (showBottomBar) {
-                    MulberryBottomNavBar(
-                        selectedTab = currentTab,
-                        onTabSelected = { tab ->
-                            viewModel.setTab(tab)
-                            val targetIndex = visibleTabs.indexOf(tab)
-                            if (targetIndex >= 0 && targetIndex != pagerState.currentPage) {
-                                coroutineScope.launch {
-                                    pagerState.scrollToPage(targetIndex)
+                    CompositionLocalProvider(LocalLiquidGlassBackdrop provides workspaceBackdrop) {
+                        MulberryBottomNavBar(
+                            selectedTab = currentTab,
+                            onTabSelected = { tab ->
+                                viewModel.setTab(tab)
+                                val targetIndex = visibleTabs.indexOf(tab)
+                                if (targetIndex >= 0 && targetIndex != pagerState.currentPage) {
+                                    coroutineScope.launch {
+                                        pagerState.scrollToPage(targetIndex)
+                                    }
                                 }
-                            }
-                        },
-                        tabs = visibleTabs,
-                        onTabLongClick = { viewModel.openCustomizeTabsSheet() },
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                    )
+                            },
+                            tabs = visibleTabs,
+                            onTabLongClick = { viewModel.openCustomizeTabsSheet() },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
                 }
             }
         }
@@ -432,7 +456,8 @@ fun MulberryApp(viewModel: MulberryViewModel) {
                     context = context,
                     bookPath = book.binFilePath.ifEmpty { book.uriString },
                     bookTitle = book.title,
-                    bookId = book.id
+                    bookId = book.id,
+                    bookSlug = book.slug
                 )
                 viewModel.closeReader()
             }

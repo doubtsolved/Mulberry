@@ -111,13 +111,19 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.model.BookEntity
 import com.example.data.repository.AnnouncementBanner
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.input.pointer.pointerInput
 import com.example.ui.components.FluentIcons
-import com.example.ui.components.FluidGlassPrimaryButton
-import com.example.ui.components.GlassVariant
+import com.example.ui.components.LiquidGlassButton
+import com.example.ui.components.LiquidGlassModalBottomSheet
+import com.example.ui.components.LiquidGlassOutlinedButton
+import com.example.ui.components.LiquidGlassPreset
+import com.example.ui.components.LiquidGlassSearchFilterBar
 import com.example.ui.components.MulberryAnnouncementCarousel
-import com.example.ui.components.fluidGlassPressEffect
-import com.example.ui.components.glassEffect
-import com.example.ui.components.refractiveHeaderGlass
+import com.example.ui.components.liquidGlass
+import com.example.ui.components.liquidGlassHeader
+import com.example.ui.components.liquidGlassPress
 import com.example.ui.reader.ReaderActivity
 import com.example.ui.screens.desk.AddToDeskBottomSheet
 import com.example.ui.theme.InterFamily
@@ -665,20 +671,9 @@ fun LibraryScreen(
 
     // 5. BOOK DETAIL BOTTOM SHEET
     selectedBook?.let { book ->
-        ModalBottomSheet(
+        LiquidGlassModalBottomSheet(
             onDismissRequest = { selectedBookId = null },
-            sheetState = bookSheetState,
-            containerColor = colors.surfaceCard,
-            dragHandle = {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 12.dp, bottom = 8.dp)
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(colors.borderSubtle)
-                )
-            }
+            sheetState = bookSheetState
         ) {
             CompactBookDetailBottomSheetContent(
                 book = book,
@@ -701,7 +696,8 @@ fun LibraryScreen(
                         context = context,
                         bookPath = verifiedPath,
                         bookTitle = book.title,
-                        bookId = book.id
+                        bookId = book.id,
+                        bookSlug = book.slug
                     )
                 },
                 onDismiss = { selectedBookId = null }
@@ -721,9 +717,8 @@ fun LibraryScreen(
 
     // Contribute to Mulberry Modal Sheet (Triggered by OPEN_CONTRIBUTE banner action, synced with Settings)
     if (showContributeInfoSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showContributeInfoSheet = false },
-            containerColor = colors.surfaceCard
+        LiquidGlassModalBottomSheet(
+            onDismissRequest = { showContributeInfoSheet = false }
         ) {
             ContributeSheetContent(
                 onDismiss = { showContributeInfoSheet = false }
@@ -756,14 +751,20 @@ private fun LibraryMainShelfContent(
     onClearFocus: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var isSearchExpanded by remember { mutableStateOf(false) }
+    var searchCollapseSignal by remember { mutableStateOf(0) }
+    val filterItems = remember(selectedProf.subjects) {
+        listOf("All") + selectedProf.subjects
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
-        // Unified Translucent Refractive Top Header Region (Title + Search + Subject Filter Pills)
+        // Unified Translucent Refractive Top Header Region (Title + Merged Expandable Search & Subject Filter Pills)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .refractiveHeaderGlass()
+                .liquidGlassHeader()
                 .statusBarsPadding()
-                .padding(bottom = 6.dp)
+                .padding(bottom = 8.dp)
         ) {
             // 1. TOP HEADER ("Mulberry Shelf") with Expressive Logo & Tier-Outlined Profile Avatar
             com.example.ui.components.MulberryUnifiedHeader(
@@ -775,111 +776,26 @@ private fun LibraryMainShelfContent(
                 avatarTestTag = "library_profile_avatar_button"
             )
 
-            // 2. FULL-WIDTH SEARCH BAR ROW
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = colors.surfaceCard.copy(alpha = if (colors.isDark) 0.78f else 0.88f),
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = FluentIcons.Search24Regular,
-                            contentDescription = "Search",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("search_textbooks_input"),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onClearFocus() }),
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = colors.textPrimary,
-                                fontFamily = InterFamily,
-                                fontSize = 13.5.sp
-                            ),
-                            cursorBrush = SolidColor(colors.primary),
-                            decorationBox = { innerTextField ->
-                                if (searchQuery.isEmpty()) {
-                                    Text(
-                                        text = "Search by tag, subject, book, or author...",
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            color = colors.textSecondary.copy(alpha = 0.7f),
-                                            fontFamily = InterFamily,
-                                            fontSize = 13.5.sp
-                                        )
-                                    )
-                                }
-                                innerTextField()
-                            }
-                        )
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { onSearchQueryChange("") },
-                                modifier = Modifier.size(22.dp)
-                            ) {
-                                Icon(
-                                    imageVector = FluentIcons.Dismiss24Regular,
-                                    contentDescription = "Clear",
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // 3. HORIZONTAL SUBJECT FILTER CHIPS ROW
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                item(key = "subject_chip_all") {
-                    val isSelected = selectedSubject == "All"
-                    SubjectFilterChip(
-                        label = "All",
-                        isSelected = isSelected,
-                        onClick = { onSelectedSubjectChange("All") }
-                    )
-                }
-
-                items(
-                    items = selectedProf.subjects,
-                    key = { subject -> "subject_chip_$subject" }
-                ) { subject ->
-                    val isSelected = selectedSubject.equals(subject, ignoreCase = true)
-                    SubjectFilterChip(
-                        label = subject,
-                        isSelected = isSelected,
-                        onClick = {
-                            onSelectedSubjectChange(if (isSelected) "All" else subject)
-                        }
-                    )
-                }
-            }
+            // 2. MERGED EXPANDABLE LIQUID GLASS SEARCH ICON & SUBJECT FILTER PILLS
+            LiquidGlassSearchFilterBar(
+                query = searchQuery,
+                onQueryChange = onSearchQueryChange,
+                isExpanded = isSearchExpanded,
+                onExpandedChange = { isSearchExpanded = it },
+                placeholder = "Search by tag, subject, book, or author...",
+                filterItems = filterItems,
+                selectedFilter = selectedSubject,
+                onFilterSelected = { subject ->
+                    val isCurrentlySelected = selectedSubject.equals(subject, ignoreCase = true)
+                    onSelectedSubjectChange(if (subject == "All" || isCurrentlySelected) "All" else subject)
+                },
+                horizontalPadding = 20.dp,
+                searchButtonTestTag = "library_search_expand_button",
+                searchInputTestTag = "search_textbooks_input",
+                chipTestTagPrefix = "subject_chip",
+                listScrollInProgress = shelfListState.isScrollInProgress,
+                collapseSignal = searchCollapseSignal
+            )
         }
 
         // Visibility Rule: Hide carousel if filtered banner list is empty OR while user is typing a search query
@@ -887,7 +803,13 @@ private fun LibraryMainShelfContent(
 
         // 4. MAIN BODY - ANNOUNCEMENT CAROUSEL + CATEGORY ROWS WITH EXPAND ACTION
         if (categoryRows.isEmpty()) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { searchCollapseSignal++ })
+                    }
+            ) {
                 if (showAnnouncementCarousel) {
                     Spacer(modifier = Modifier.height(6.dp))
                     MulberryAnnouncementCarousel(
@@ -959,7 +881,11 @@ private fun LibraryMainShelfContent(
         } else {
             LazyColumn(
                 state = shelfListState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { searchCollapseSignal++ })
+                    },
                 contentPadding = PaddingValues(top = 6.dp, bottom = 90.dp)
             ) {
                 // Directly below Subject Filter Chips and directly above the first book category row
@@ -1027,7 +953,7 @@ private fun DedicatedCategoryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .refractiveHeaderGlass()
+                .liquidGlassHeader()
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1103,7 +1029,7 @@ private fun ExpandedCategoryPane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .refractiveHeaderGlass()
+                .liquidGlassHeader()
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1158,95 +1084,6 @@ private fun ExpandedCategoryPane(
                 )
             }
         }
-    }
-}
-
-/**
- * Filter Chip Pill for Subject Selection.
- * Uses smooth color transitions and stable modifier structure so selecting/deselecting
- * never loses color or gets stuck in an intermediate state.
- */
-@Composable
-private fun SubjectFilterChip(
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit
-) {
-    val colors = LocalMulberryColors.current
-
-    val topBgColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            colors.primary.copy(alpha = 0.96f)
-        } else {
-            if (colors.isDark) colors.surfaceCard.copy(alpha = 0.85f)
-            else colors.surfaceTint.copy(alpha = 0.72f)
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "chip_top_bg"
-    )
-
-    val bottomBgColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            colors.primary.copy(alpha = 0.88f)
-        } else {
-            if (colors.isDark) colors.surface.copy(alpha = 0.78f)
-            else colors.surfaceCard.copy(alpha = 0.92f)
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "chip_bottom_bg"
-    )
-
-    val topBorderColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            Color.White.copy(alpha = if (colors.isDark) 0.45f else 0.72f)
-        } else {
-            if (colors.isDark) Color.White.copy(alpha = 0.22f)
-            else colors.primary.copy(alpha = 0.30f)
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "chip_top_border"
-    )
-
-    val bottomBorderColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            colors.primary
-        } else {
-            colors.borderSubtle.copy(alpha = if (colors.isDark) 0.70f else 0.95f)
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "chip_bottom_border"
-    )
-
-    val textColor by animateColorAsState(
-        targetValue = if (isSelected) Color.White else colors.textPrimary.copy(alpha = 0.85f),
-        animationSpec = tween(durationMillis = 200),
-        label = "chip_text_color"
-    )
-
-    Box(
-        modifier = Modifier
-            .testTag("subject_chip_$label")
-            .fluidGlassPressEffect(onClick = onClick)
-            .clip(CircleShape)
-            .background(
-                brush = Brush.verticalGradient(listOf(topBgColor, bottomBgColor)),
-                shape = CircleShape
-            )
-            .border(
-                width = if (isSelected) 1.25.dp else 1.dp,
-                brush = Brush.verticalGradient(listOf(topBorderColor, bottomBorderColor)),
-                shape = CircleShape
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontFamily = InterFamily,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            fontSize = 13.sp,
-            color = textColor,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
-        )
     }
 }
 
@@ -1542,7 +1379,7 @@ private fun ProfSelectionBottomSheetContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .fluidGlassPressEffect(onClick = { onProfSelected(prof) })
+                    .liquidGlassPress(onClick = { onProfSelected(prof) })
                     .testTag("prof_select_option_${prof.id}")
             ) {
                 Row(
@@ -1718,11 +1555,17 @@ private fun CompactBookDetailBottomSheetContent(
 
         HorizontalDivider(color = colors.borderSubtle, thickness = 0.5.dp)
 
-        // Action Buttons with Crossfade animation
+        val animatedProgress by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = (downloadProgress / 100f).coerceIn(0f, 1f),
+            animationSpec = tween(durationMillis = 180),
+            label = "download_progress_fill"
+        )
+
+        // Action Buttons with Crossfade animation keyed only on high-level state (no flicker on progress ticks)
         Crossfade(
-            targetState = Triple(book.isDownloaded, isThisDownloading, downloadProgress),
+            targetState = Pair(book.isDownloaded, isThisDownloading),
             label = "BottomActionCrossfade"
-        ) { (isDownloaded, isDownloading, progress) ->
+        ) { (isDownloaded, isDownloading) ->
             when {
                 isDownloading -> {
                     Column(
@@ -1746,7 +1589,7 @@ private fun CompactBookDetailBottomSheetContent(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "$progress%",
+                                    text = "$downloadProgress%",
                                     fontFamily = InterFamily,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1754,26 +1597,29 @@ private fun CompactBookDetailBottomSheetContent(
                                 )
                                 TextButton(
                                     onClick = onCancelDownloadClick,
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("btn_cancel_download_sheet")
                                 ) {
                                     Icon(
                                         imageVector = FluentIcons.Dismiss24Regular,
-                                        contentDescription = "Cancel",
+                                        contentDescription = "Cancel download",
                                         tint = colors.textSecondary,
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = "Cancel",
                                         fontFamily = InterFamily,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         color = colors.textSecondary
                                     )
                                 }
                             }
                         }
                         LinearProgressIndicator(
-                            progress = { progress / 100f },
+                            progress = { animatedProgress },
                             color = colors.primary,
                             trackColor = colors.borderSubtle,
                             modifier = Modifier
@@ -1784,9 +1630,8 @@ private fun CompactBookDetailBottomSheetContent(
                     }
                 }
                 isDownloaded -> {
-                    Button(
+                    LiquidGlassButton(
                         onClick = onOpenReaderClick,
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1800,8 +1645,9 @@ private fun CompactBookDetailBottomSheetContent(
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
+                        val hasProgress = book.lastReadTimestamp > 0L || book.lastReadPage > 1 || book.progressPercent > 0
                         Text(
-                            text = "Read Textbook",
+                            text = if (hasProgress) "Read Textbook (Page ${book.lastReadPage})" else "Read Textbook",
                             fontFamily = PoppinsFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp,
@@ -1810,9 +1656,8 @@ private fun CompactBookDetailBottomSheetContent(
                     }
                 }
                 else -> {
-                    Button(
+                    LiquidGlassButton(
                         onClick = onDownloadClick,
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1840,14 +1685,13 @@ private fun CompactBookDetailBottomSheetContent(
         }
 
         // Secondary Close Button
-        OutlinedButton(
+        LiquidGlassOutlinedButton(
             onClick = onDismiss,
             shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, colors.borderSubtle),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textPrimary),
+            contentColor = colors.textSecondary,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(48.dp)
         ) {
             Icon(
                 imageVector = FluentIcons.Dismiss24Regular,

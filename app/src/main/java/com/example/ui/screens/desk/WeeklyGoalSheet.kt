@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.FluentIcons
+import com.example.ui.components.LiquidGlassButton
 import com.example.ui.theme.LocalMulberryColors
 
 @Composable
@@ -53,11 +54,10 @@ fun WeeklyGoalSheet(
 
     val presets = remember { listOf(100, 200, 350, 500) }
 
-    ModalBottomSheet(
+    com.example.ui.components.LiquidGlassModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = colors.surface,
         modifier = Modifier.testTag("weekly_goal_sheet")
     ) {
         Column(
@@ -158,16 +158,12 @@ fun WeeklyGoalSheet(
 
             Spacer(modifier = Modifier.height(28.dp))
 
-            Button(
+            LiquidGlassButton(
                 onClick = {
                     onSaveGoal(displayPages)
                     onDismiss()
                 },
                 shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary
-                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)

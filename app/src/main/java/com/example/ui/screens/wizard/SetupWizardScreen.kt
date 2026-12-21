@@ -71,12 +71,16 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import com.example.ui.components.FluidGlassDefaults
-import com.example.ui.components.FluidGlassPrimaryButton
-import com.example.ui.components.FluidGlassSecondaryButton
-import com.example.ui.components.GlassVariant
-import com.example.ui.components.fluidGlassPressEffect
-import com.example.ui.components.glassEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidGlassPreset
+import com.example.ui.components.LiquidGlassPrimaryButton
+import com.example.ui.components.LiquidGlassSecondaryButton
+import com.example.ui.components.LocalLiquidGlassBackdrop
+import com.example.ui.components.liquidGlass
+import com.example.ui.components.liquidGlassPress
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -126,14 +130,26 @@ fun SetupWizardScreen(
 
     MulberryTheme(themeMode = activeTheme) {
         val colors = LocalMulberryColors.current
+        val wizardBackdrop = rememberLayerBackdrop()
 
         Box(
             modifier = modifier
                 .fillMaxSize()
                 .background(colors.backgroundGradient)
-                .statusBarsPadding()
-                .navigationBarsPadding()
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(wizardBackdrop)
+                    .background(colors.backgroundGradient)
+            )
+            CompositionLocalProvider(LocalLiquidGlassBackdrop provides wizardBackdrop) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
             AnimatedContent(
                 targetState = currentStep,
                 transitionSpec = {
@@ -204,6 +220,8 @@ fun SetupWizardScreen(
                     }
                 }
             }
+            }
+            }
         }
     }
 }
@@ -264,11 +282,8 @@ private fun IntroduceScreen(
             }
 
             // THE MORULA PRINCIPLE CARD
-            Surface(
+            LiquidGlassCard(
                 shape = RoundedCornerShape(18.dp),
-                color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-                shadowElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -340,8 +355,8 @@ private fun ShimmeringGetStartedButton(
         modifier = modifier
             .fillMaxWidth()
             .height(52.dp)
-            .glassEffect(variant = GlassVariant.PRIMARY, shape = RoundedCornerShape(16.dp))
-            .fluidGlassPressEffect(onClick = onClick)
+            .liquidGlassPress(onClick = onClick)
+            .liquidGlass(preset = LiquidGlassPreset.PRIMARY, shape = RoundedCornerShape(16.dp))
             .drawWithContent {
                 drawContent()
                 val shimmerWidth = size.width * 0.45f
@@ -430,8 +445,8 @@ private fun ProfileSetupScreen(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .imePadding(),
+                .imePadding()
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Step Header: "Step 1 of 2" & Indicator Dots [o] [ ]
@@ -524,15 +539,12 @@ private fun ProfileSetupScreen(
                     letterSpacing = 0.8.sp
                 )
 
-                Surface(
+                LiquidGlassCard(
                     shape = RoundedCornerShape(12.dp),
-                    color = colors.surfaceCard.copy(alpha = 0.90f),
-                    border = BorderStroke(1.dp, FluidGlassDefaults.glassBorderBrush(colors.isDark, colors.borderSubtle)),
-                    shadowElevation = 2.dp,
+                    preset = LiquidGlassPreset.SECONDARY,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .fluidGlassPressEffect(onClick = { showProfModal = true })
+                        .liquidGlassPress(onClick = { showProfModal = true })
                         .testTag("wizard_prof_dropdown")
                 ) {
                     Row(
@@ -660,14 +672,14 @@ private fun ProfileSetupScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FluidGlassSecondaryButton(
+            LiquidGlassSecondaryButton(
                 text = "Back",
                 onClick = onBack,
                 modifier = Modifier.weight(1f),
                 testTag = "wizard_back_button"
             )
 
-            FluidGlassPrimaryButton(
+            LiquidGlassPrimaryButton(
                 text = "Continue",
                 onClick = onNext,
                 enabled = canContinue,
@@ -819,10 +831,8 @@ private fun PermissionsScreen(
             Spacer(modifier = Modifier.height(4.dp))
 
             // Action Row 1: Storage Access
-            Surface(
+            LiquidGlassCard(
                 shape = RoundedCornerShape(16.dp),
-                color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.borderSubtle),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -900,10 +910,10 @@ private fun PermissionsScreen(
                     } else {
                         Box(
                             modifier = Modifier
-                                .height(36.dp)
-                                .glassEffect(variant = GlassVariant.PRIMARY, shape = RoundedCornerShape(10.dp))
-                                .fluidGlassPressEffect(onClick = { requestStorageAccess() })
-                                .padding(horizontal = 14.dp)
+                                .height(48.dp)
+                                .liquidGlassPress(onClick = { requestStorageAccess() })
+                                .liquidGlass(preset = LiquidGlassPreset.PRIMARY, shape = RoundedCornerShape(12.dp))
+                                .padding(horizontal = 16.dp)
                                 .testTag("wizard_allow_storage_button"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -920,10 +930,8 @@ private fun PermissionsScreen(
             }
 
             // Action Row 2: Notifications
-            Surface(
+            LiquidGlassCard(
                 shape = RoundedCornerShape(16.dp),
-                color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.borderSubtle),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1001,10 +1009,10 @@ private fun PermissionsScreen(
                     } else {
                         Box(
                             modifier = Modifier
-                                .height(36.dp)
-                                .glassEffect(variant = GlassVariant.PRIMARY, shape = RoundedCornerShape(10.dp))
-                                .fluidGlassPressEffect(onClick = { requestNotificationAccess() })
-                                .padding(horizontal = 14.dp)
+                                .height(48.dp)
+                                .liquidGlassPress(onClick = { requestNotificationAccess() })
+                                .liquidGlass(preset = LiquidGlassPreset.PRIMARY, shape = RoundedCornerShape(12.dp))
+                                .padding(horizontal = 16.dp)
                                 .testTag("wizard_allow_notifications_button"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1027,14 +1035,14 @@ private fun PermissionsScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FluidGlassSecondaryButton(
+            LiquidGlassSecondaryButton(
                 text = "Back",
                 onClick = onBack,
                 modifier = Modifier.weight(1f),
                 testTag = "wizard_perms_back_button"
             )
 
-            FluidGlassPrimaryButton(
+            LiquidGlassPrimaryButton(
                 text = "Launch Mulberry",
                 onClick = onLaunchApp,
                 leadingIcon = FluentIcons.Play24Regular,

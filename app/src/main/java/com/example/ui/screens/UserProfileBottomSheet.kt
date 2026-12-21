@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,17 +19,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -45,16 +53,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -64,10 +78,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.UserProfile
 import com.example.ui.components.FluentIcons
+import com.example.ui.components.liquidGlassPress
 import com.example.ui.theme.InterFamily
 import com.example.ui.theme.LocalMulberryColors
 import com.example.ui.theme.PoppinsFamily
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -143,15 +160,17 @@ fun UserProfileBottomSheet(
     val coroutineScope = rememberCoroutineScope()
     var currentStep by remember { mutableStateOf(initialStep) }
 
-    ModalBottomSheet(
+    com.example.ui.components.LiquidGlassModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        containerColor = colors.surface,
-        contentColor = colors.textPrimary,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
     ) {
         AnimatedContent(
             targetState = currentStep,
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
             transitionSpec = {
                 if (targetState == ProfileModalStep.EDIT) {
                     (slideInHorizontally(animationSpec = tween(300)) { width -> width } + fadeIn())
@@ -206,6 +225,7 @@ fun UserProfileBottomSheet(
  * Displays only Display Name, MBBS Professional Year, and Institution.
  * Completely free of daily goals, academic role tags, or technical disk sync indicators.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProfileOverviewContent(
     userProfile: UserProfile,
@@ -216,6 +236,12 @@ private fun ProfileOverviewContent(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val colors = LocalMulberryColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    val scrollState = rememberScrollState()
+    val vipCardBringIntoViewRequester = remember { BringIntoViewRequester() }
     var isVipExpanded by remember { mutableStateOf(false) }
     var accessCodeInput by remember(userProfile.vipCode) { mutableStateOf(userProfile.vipCode ?: "") }
     var isVerifying by remember { mutableStateOf(false) }
@@ -226,17 +252,31 @@ private fun ProfileOverviewContent(
             ?: MBBS_CURRICULUM[0]
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 12.dp)
-            .padding(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
-    ) {
-        // Top modal bar with title & close button
+    LaunchedEffect(isVipExpanded) {
+        if (isVipExpanded) {
+            delay(250)
+            vipCardBringIntoViewRequester.bringIntoView()
+        }
+    }
+
+    LaunchedEffect(isVipExpanded, imeInsets) {
+        if (isVipExpanded) {
+            snapshotFlow { imeInsets.getBottom(density) }
+                .collectLatest { imeBottom ->
+                    if (imeBottom > 0) {
+                        delay(60)
+                        vipCardBringIntoViewRequester.bringIntoView()
+                    }
+                }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // Pinned top modal bar with title & close button
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -249,9 +289,13 @@ private fun ProfileOverviewContent(
             )
 
             IconButton(
-                onClick = onDismiss,
+                onClick = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    onDismiss()
+                },
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .testTag("profile_dismiss_button")
             ) {
                 Icon(
@@ -262,6 +306,16 @@ private fun ProfileOverviewContent(
             }
         }
 
+        // Scrollable body shrinks cleanly above the keyboard
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 24.dp)
+                .padding(top = 8.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
         // User identity summary: Avatar, Name, and MBBS Prof badge
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -362,7 +416,9 @@ private fun ProfileOverviewContent(
                 1.dp,
                 if (userProfile.vipTier != "STANDARD") colors.primary.copy(alpha = 0.35f) else colors.borderSubtle
             ),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewRequester(vipCardBringIntoViewRequester)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(
@@ -439,6 +495,13 @@ private fun ProfileOverviewContent(
                             placeholder = { Text("e.g. VIP-CORE-2026", fontFamily = InterFamily, fontSize = 12.sp) },
                             singleLine = true,
                             enabled = !isVerifying,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                }
+                            ),
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = colors.primary,
@@ -448,6 +511,14 @@ private fun ProfileOverviewContent(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onFocusEvent { state ->
+                                    if (state.isFocused) {
+                                        coroutineScope.launch {
+                                            delay(220)
+                                            vipCardBringIntoViewRequester.bringIntoView()
+                                        }
+                                    }
+                                }
                                 .testTag("vip_access_code_input")
                         )
 
@@ -460,12 +531,12 @@ private fun ProfileOverviewContent(
                             )
                         }
 
-                        Button(
+                        com.example.ui.components.LiquidGlassButton(
                             onClick = {
                                 val trimmed = accessCodeInput.trim()
                                 if (trimmed.isBlank()) {
                                     verificationError = "Please enter an access code"
-                                    return@Button
+                                    return@LiquidGlassButton
                                 }
                                 coroutineScope.launch {
                                     isVerifying = true
@@ -489,10 +560,9 @@ private fun ProfileOverviewContent(
                             },
                             enabled = !isVerifying && accessCodeInput.isNotBlank(),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(44.dp)
+                                .height(48.dp)
                                 .testTag("verify_vip_code_button")
                         ) {
                             if (isVerifying) {
@@ -523,10 +593,9 @@ private fun ProfileOverviewContent(
         }
 
         // Action: Edit Profile
-        Button(
+        com.example.ui.components.LiquidGlassButton(
             onClick = onEditClick,
             shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
@@ -545,6 +614,7 @@ private fun ProfileOverviewContent(
                 fontSize = 14.5.sp
             )
         }
+        }
     }
 }
 
@@ -560,6 +630,8 @@ private fun ProfileEditContent(
     onDismiss: () -> Unit
 ) {
     val colors = LocalMulberryColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     var displayName by remember(userProfile) { mutableStateOf(userProfile.displayName) }
     var gender by remember(userProfile) { mutableStateOf(userProfile.gender) }
@@ -580,26 +652,23 @@ private fun ProfileEditContent(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp)
-            .padding(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        // Header with Back navigation & dismiss
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // Pinned header with Back navigation & dismiss
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
-                onClick = onBack,
+                onClick = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    onBack()
+                },
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .testTag("profile_edit_back_button")
             ) {
                 Icon(
@@ -618,8 +687,12 @@ private fun ProfileEditContent(
             )
 
             IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.size(36.dp)
+                onClick = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    onDismiss()
+                },
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = FluentIcons.Dismiss24Regular,
@@ -628,6 +701,16 @@ private fun ProfileEditContent(
                 )
             }
         }
+
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 8.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
 
         val textFieldColors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = colors.primary,
@@ -754,6 +837,12 @@ private fun ProfileEditContent(
                 capitalization = KeyboardCapitalization.Words,
                 imeAction = ImeAction.Done
             ),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                }
+            ),
             colors = textFieldColors,
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
@@ -771,10 +860,10 @@ private fun ProfileEditContent(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(
+            com.example.ui.components.LiquidGlassOutlinedButton(
                 onClick = onBack,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, colors.borderSubtle),
+                contentColor = colors.textSecondary,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
@@ -787,7 +876,7 @@ private fun ProfileEditContent(
                 )
             }
 
-            Button(
+            com.example.ui.components.LiquidGlassButton(
                 onClick = {
                     val prof = MBBS_CURRICULUM.find { it.id.equals(selectedProf, ignoreCase = true) }
                         ?: MBBS_CURRICULUM[0]
@@ -802,7 +891,6 @@ private fun ProfileEditContent(
                 },
                 enabled = canSave,
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                 modifier = Modifier
                     .weight(1.4f)
                     .height(48.dp)
@@ -817,6 +905,7 @@ private fun ProfileEditContent(
                     fontSize = 14.5.sp
                 )
             }
+        }
         }
     }
 }
@@ -836,22 +925,10 @@ fun ProfSelectionModalBottomSheet(
     val colors = LocalMulberryColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
+    com.example.ui.components.LiquidGlassModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        containerColor = colors.surfaceCard,
-        contentColor = colors.textPrimary,
-        tonalElevation = 6.dp,
-        dragHandle = {
-            Surface(
-                modifier = Modifier.padding(vertical = 12.dp),
-                color = colors.borderSubtle,
-                shape = RoundedCornerShape(100.dp)
-            ) {
-                Box(modifier = Modifier.size(width = 36.dp, height = 4.dp))
-            }
-        }
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
     ) {
         Column(
             modifier = Modifier
@@ -872,21 +949,19 @@ fun ProfSelectionModalBottomSheet(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 MBBS_CURRICULUM.forEach { prof ->
                     val isSelected = prof.id.equals(selectedProf, ignoreCase = true)
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = if (isSelected) colors.primary.copy(alpha = 0.12f) else colors.surface,
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) colors.primary else colors.borderSubtle
-                        ),
+                    com.example.ui.components.LiquidGlassCard(
+                        shape = RoundedCornerShape(22.dp),
+                        preset = if (isSelected) com.example.ui.components.LiquidGlassPreset.ACTIVE_PILL else com.example.ui.components.LiquidGlassPreset.CARD,
+                        tintOverride = if (isSelected) colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.16f) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(58.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable {
-                                onProfSelected(prof.id)
-                                onDismissRequest()
-                            }
+                            .liquidGlassPress(
+                                onClick = {
+                                    onProfSelected(prof.id)
+                                    onDismissRequest()
+                                }
+                            )
                             .testTag("prof_modal_item_${prof.id.replace(" ", "_").lowercase()}")
                     ) {
                         Row(
@@ -928,10 +1003,9 @@ private fun ProfileInfoTile(
 ) {
     val colors = LocalMulberryColors.current
 
-    Surface(
+    com.example.ui.components.LiquidGlassCard(
         shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceCard,
-        border = BorderStroke(1.dp, colors.borderSubtle),
+        preset = com.example.ui.components.LiquidGlassPreset.CARD,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(

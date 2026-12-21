@@ -10,11 +10,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -22,6 +25,8 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 
 sealed class DownloadProgressState {
     object Idle : DownloadProgressState()
@@ -51,7 +56,11 @@ class BookDownloadManager private constructor(
 
     // App-level dedicated scope so downloads survive screen navigation and ViewModel clearances
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stateLock = Any()
+    private val tokenGenerator = AtomicLong(0L)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val activeTokens = ConcurrentHashMap<String, Long>()
 
     private val httpClient = OkHttpClient.Builder()
         .dns(BookContributionManager.appDns)
@@ -68,19 +77,28 @@ class BookDownloadManager private constructor(
      */
     fun downloadBook(book: BookEntity): Job {
         val targetSlug = book.slug.ifEmpty { "book_${book.id}" }
-        val existing = activeJobs[targetSlug]
-        if (existing != null && existing.isActive) {
-            return existing
-        }
+        synchronized(stateLock) {
+            val existing = activeJobs[targetSlug]
+            if (existing != null && existing.isActive && activeTokens.containsKey(targetSlug)) {
+                return existing
+            }
 
-        val job = downloadScope.launch {
-            executeDownload(book)
+            val token = tokenGenerator.incrementAndGet()
+            activeTokens[targetSlug] = token
+            _downloadState.value = DownloadProgressState.Downloading(targetSlug, 0, 0, 0)
+
+            val job = downloadScope.launch {
+                executeDownload(book, targetSlug, token)
+            }
+            activeJobs[targetSlug] = job
+            job.invokeOnCompletion {
+                synchronized(stateLock) {
+                    activeJobs.remove(targetSlug, job)
+                    activeTokens.remove(targetSlug, token)
+                }
+            }
+            return job
         }
-        activeJobs[targetSlug] = job
-        job.invokeOnCompletion {
-            activeJobs.remove(targetSlug)
-        }
-        return job
     }
 
     suspend fun downloadBookSuspend(book: BookEntity): Boolean {
@@ -90,25 +108,56 @@ class BookDownloadManager private constructor(
     }
 
     fun cancelDownload(bookSlug: String) {
-        val job = activeJobs[bookSlug]
-        if (job != null && job.isActive) {
-            job.cancel()
+        val callToCancel: Call?
+        val jobToCancel: Job?
+        val cancelledToken: Long?
+        synchronized(stateLock) {
+            cancelledToken = activeTokens.remove(bookSlug)
+            callToCancel = activeCalls.remove(bookSlug)
+            jobToCancel = activeJobs.remove(bookSlug)
+
+            val current = _downloadState.value
+            val matchesBook = (current is DownloadProgressState.Downloading && current.bookSlug == bookSlug) ||
+                (current is DownloadProgressState.Error && current.bookSlug == bookSlug)
+            if (matchesBook) {
+                _downloadState.value = DownloadProgressState.Idle
+            }
         }
-        activeJobs.remove(bookSlug)
+
+        // Abort OkHttp call immediately outside the lock so blocking socket reads unblock right away
+        try {
+            callToCancel?.cancel()
+        } catch (_: Exception) {}
+        try {
+            jobToCancel?.cancel()
+        } catch (_: Exception) {}
+
         val mulberryDir = MulberryStorageManager.getMulberryDirectory(context)
-        val tempBinFile = File(mulberryDir, "$bookSlug.tmp")
-        if (tempBinFile.exists()) {
-            try { tempBinFile.delete() } catch (_: Exception) {}
+        if (cancelledToken != null) {
+            val tokenTempFile = File(mulberryDir, "$bookSlug.$cancelledToken.tmp")
+            if (tokenTempFile.exists()) {
+                try { tokenTempFile.delete() } catch (_: Exception) {}
+            }
         }
-        _downloadState.value = DownloadProgressState.Idle
+        val legacyTempFile = File(mulberryDir, "$bookSlug.tmp")
+        if (legacyTempFile.exists()) {
+            try { legacyTempFile.delete() } catch (_: Exception) {}
+        }
     }
 
-    private suspend fun executeDownload(book: BookEntity): Boolean = withContext(Dispatchers.IO) {
-        val targetSlug = book.slug.ifEmpty { "book_${book.id}" }
+    private fun isTokenActive(slug: String, token: Long): Boolean {
+        return activeTokens[slug] == token
+    }
+
+    private suspend fun executeDownload(book: BookEntity, targetSlug: String, token: Long): Boolean = withContext(Dispatchers.IO) {
         val targetUrl = book.downloadUrl.ifEmpty { book.driveFallbackUrl }
 
         if (targetUrl.isBlank()) {
-            _downloadState.value = DownloadProgressState.Error(targetSlug, "No download mirror available")
+            synchronized(stateLock) {
+                if (isTokenActive(targetSlug, token)) {
+                    _downloadState.value = DownloadProgressState.Error(targetSlug, "No download mirror available")
+                }
+            }
             return@withContext false
         }
 
@@ -116,68 +165,107 @@ class BookDownloadManager private constructor(
         if (!mulberryDir.exists()) mulberryDir.mkdirs()
 
         val targetBinFile = MulberryStorageManager.getBinFileForBook(context, targetSlug)
-        val tempBinFile = File(mulberryDir, "$targetSlug.tmp")
+        val tempBinFile = File(mulberryDir, "$targetSlug.$token.tmp")
+        var activeCall: Call? = null
+        var lastReportedProgress = 0
 
         try {
-            _downloadState.value = DownloadProgressState.Downloading(targetSlug, 0, 0, 0)
-
             val request = Request.Builder()
                 .url(targetUrl)
                 .header("User-Agent", "Mulberry-Android-Applet")
                 .build()
 
-            val response = httpClient.newCall(request).execute()
-            if (!response.isSuccessful) {
-                val errorCode = response.code
-                val errorType = if (errorCode in 400..599) "server" else "network"
-                MulberryAnalytics.logBookDownloadFailed(
-                    bookId = targetSlug,
-                    errorCode = errorCode,
-                    errorType = errorType
-                )
-                _downloadState.value = DownloadProgressState.Error(targetSlug, "Server returned HTTP ${response.code}")
-                return@withContext false
+            val call = httpClient.newCall(request)
+            synchronized(stateLock) {
+                if (!isTokenActive(targetSlug, token) || !coroutineContext.isActive) {
+                    return@withContext false
+                }
+                activeCall = call
+                activeCalls[targetSlug] = call
             }
 
-            val body = response.body ?: throw IOException("Empty response body")
-            val contentLength = body.contentLength()
-            val sizeMb = if (contentLength > 0) (contentLength / (1024.0 * 1024.0)) else 0.0
-            MulberryAnalytics.logBookDownloadStarted(
-                bookId = targetSlug,
-                bookTitle = book.title,
-                subject = book.subject,
-                sizeMb = sizeMb
-            )
+            call.execute().use { response ->
+                if (!isTokenActive(targetSlug, token) || !coroutineContext.isActive || call.isCanceled()) {
+                    throw CancellationException("Download cancelled")
+                }
 
-            body.byteStream().use { input ->
-                FileOutputStream(tempBinFile).use { output ->
-                    val buffer = ByteArray(32768)
-                    var bytesReadTotal = 0L
-                    var read: Int
-                    var lastReportTime = 0L
-
-                    while (input.read(buffer).also { read = it } != -1) {
-                        output.write(buffer, 0, read)
-                        bytesReadTotal += read
-
-                        val now = System.currentTimeMillis()
-                        if (now - lastReportTime > 200 || bytesReadTotal == contentLength) {
-                            lastReportTime = now
-                            val progress = if (contentLength > 0) {
-                                ((bytesReadTotal * 100) / contentLength).toInt().coerceIn(0, 100)
-                            } else {
-                                50
-                            }
-                            _downloadState.value = DownloadProgressState.Downloading(
+                if (!response.isSuccessful) {
+                    val errorCode = response.code
+                    val errorType = if (errorCode in 400..599) "server" else "network"
+                    MulberryAnalytics.logBookDownloadFailed(
+                        bookId = targetSlug,
+                        errorCode = errorCode,
+                        errorType = errorType
+                    )
+                    synchronized(stateLock) {
+                        if (isTokenActive(targetSlug, token)) {
+                            _downloadState.value = DownloadProgressState.Error(
                                 targetSlug,
-                                progress,
-                                bytesReadTotal,
-                                contentLength
+                                "Server returned HTTP ${response.code}"
                             )
                         }
                     }
-                    output.flush()
+                    return@withContext false
                 }
+
+                val body = response.body ?: throw IOException("Empty response body")
+                val contentLength = body.contentLength()
+                val sizeMb = if (contentLength > 0) (contentLength / (1024.0 * 1024.0)) else 0.0
+                MulberryAnalytics.logBookDownloadStarted(
+                    bookId = targetSlug,
+                    bookTitle = book.title,
+                    subject = book.subject,
+                    sizeMb = sizeMb
+                )
+
+                body.byteStream().use { input ->
+                    FileOutputStream(tempBinFile).use { output ->
+                        val buffer = ByteArray(32768)
+                        var bytesReadTotal = 0L
+                        var read: Int
+                        var lastReportTime = 0L
+
+                        while (input.read(buffer).also { read = it } != -1) {
+                            coroutineContext.ensureActive()
+                            if (!isTokenActive(targetSlug, token) || call.isCanceled()) {
+                                throw CancellationException("Download cancelled")
+                            }
+
+                            output.write(buffer, 0, read)
+                            bytesReadTotal += read
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportTime > 200 || (contentLength > 0 && bytesReadTotal == contentLength)) {
+                                lastReportTime = now
+                                val progress = if (contentLength > 0) {
+                                    ((bytesReadTotal * 100) / contentLength).toInt().coerceIn(0, 100)
+                                } else {
+                                    50
+                                }
+                                lastReportedProgress = progress
+                                synchronized(stateLock) {
+                                    if (isTokenActive(targetSlug, token)) {
+                                        _downloadState.value = DownloadProgressState.Downloading(
+                                            targetSlug,
+                                            progress,
+                                            bytesReadTotal,
+                                            contentLength
+                                        )
+                                    } else {
+                                        throw CancellationException("Download cancelled")
+                                    }
+                                }
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+            }
+
+            // Final check before committing temp file to disk & database
+            coroutineContext.ensureActive()
+            if (!isTokenActive(targetSlug, token) || activeCall?.isCanceled() == true) {
+                throw CancellationException("Download cancelled")
             }
 
             // Successfully downloaded, atomically rename with fallback
@@ -202,7 +290,11 @@ class BookDownloadManager private constructor(
                 fileSizeBytes = targetBinFile.length()
             )
 
-            _downloadState.value = DownloadProgressState.Completed(targetSlug, targetBinFile.absolutePath)
+            synchronized(stateLock) {
+                if (isTokenActive(targetSlug, token)) {
+                    _downloadState.value = DownloadProgressState.Completed(targetSlug, targetBinFile.absolutePath)
+                }
+            }
             MulberryAnalytics.logBookDownloadCompleted(
                 bookId = targetSlug,
                 bookTitle = book.title,
@@ -210,18 +302,47 @@ class BookDownloadManager private constructor(
             )
             true
         } catch (e: CancellationException) {
-            val progressPercent = (_downloadState.value as? DownloadProgressState.Downloading)?.progressPercent ?: 0
             MulberryAnalytics.logBookDownloadCancelled(
                 bookId = targetSlug,
-                progressPercent = progressPercent
+                progressPercent = lastReportedProgress
             )
-            Log.d(TAG, "Download job gracefully cancelled for $targetSlug")
+            Log.d(TAG, "Download gracefully cancelled for $targetSlug")
             if (tempBinFile.exists()) {
                 try { tempBinFile.delete() } catch (_: Exception) {}
             }
-            _downloadState.value = DownloadProgressState.Idle
+            synchronized(stateLock) {
+                val current = _downloadState.value
+                if (!activeTokens.containsKey(targetSlug) &&
+                    current is DownloadProgressState.Downloading &&
+                    current.bookSlug == targetSlug
+                ) {
+                    _downloadState.value = DownloadProgressState.Idle
+                }
+            }
             false
         } catch (e: Exception) {
+            // OkHttp throws IOException("Canceled") when call.cancel() interrupts execute()/read()
+            if (!isTokenActive(targetSlug, token) || !coroutineContext.isActive || activeCall?.isCanceled() == true) {
+                MulberryAnalytics.logBookDownloadCancelled(
+                    bookId = targetSlug,
+                    progressPercent = lastReportedProgress
+                )
+                Log.d(TAG, "Download HTTP call aborted for $targetSlug")
+                if (tempBinFile.exists()) {
+                    try { tempBinFile.delete() } catch (_: Exception) {}
+                }
+                synchronized(stateLock) {
+                    val current = _downloadState.value
+                    if (!activeTokens.containsKey(targetSlug) &&
+                        current is DownloadProgressState.Downloading &&
+                        current.bookSlug == targetSlug
+                    ) {
+                        _downloadState.value = DownloadProgressState.Idle
+                    }
+                }
+                return@withContext false
+            }
+
             Log.e(TAG, "Download failed for $targetSlug: ${e.message}", e)
             val errorType = when (e) {
                 is java.net.SocketTimeoutException,
@@ -246,8 +367,16 @@ class BookDownloadManager private constructor(
             if (tempBinFile.exists()) {
                 try { tempBinFile.delete() } catch (_: Exception) {}
             }
-            _downloadState.value = DownloadProgressState.Error(targetSlug, e.message ?: "Network error")
+            synchronized(stateLock) {
+                if (isTokenActive(targetSlug, token)) {
+                    _downloadState.value = DownloadProgressState.Error(targetSlug, e.message ?: "Network error")
+                }
+            }
             false
+        } finally {
+            activeCall?.let { call ->
+                activeCalls.remove(targetSlug, call)
+            }
         }
     }
 

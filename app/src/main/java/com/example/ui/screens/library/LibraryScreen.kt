@@ -61,7 +61,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.local.entities.BookEntity
 import com.example.ui.components.FluentIcons
-import com.example.ui.components.fluidGlassPressEffect
+import com.example.ui.components.liquidGlassPress
 import com.example.ui.theme.LocalMulberryColors
 import com.example.viewmodel.EphemeralMulberryViewModel
 
@@ -238,7 +238,7 @@ fun LibraryScreen(
                         viewModel.setProfFilter(prof)
                         com.mulberry.app.analytics.MulberryAnalytics.logCatalogProfSwitched(prof)
                     },
-                    modifier = Modifier.fluidGlassPressEffect(onClick = {
+                    modifier = Modifier.liquidGlassPress(onClick = {
                         viewModel.setProfFilter(prof)
                         com.mulberry.app.analytics.MulberryAnalytics.logCatalogProfSwitched(prof)
                     }),

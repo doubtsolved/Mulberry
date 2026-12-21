@@ -1,36 +1,38 @@
 package com.example.data.analytics
 
 import android.content.Context
-import android.os.Build
 import android.util.Log
 import com.example.data.analytics.model.StudyMetricsData
 import com.example.data.analytics.model.StudySessionRecord
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
+import com.example.data.schedule.model.ReadingHistoryIndex
+import com.example.util.MulberryStorageManager
+import com.example.util.slugify
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Derives all Study Dashboard analytics directly from /sdcard/Mulberry/reading_history.json.
+ * Legacy study_analytics_metrics.json and hardcoded demo seeds have been removed.
+ */
 class StudyMetricsManager private constructor(private val appContext: Context) {
 
     companion object {
         private const val TAG = "StudyMetricsManager"
-        private const val METRICS_FILE_NAME = "study_analytics_metrics.json"
+        private const val LEGACY_METRICS_FILE_NAME = "study_analytics_metrics.json"
 
         @Volatile
         private var instance: StudyMetricsManager? = null
@@ -42,141 +44,220 @@ class StudyMetricsManager private constructor(private val appContext: Context) {
         }
     }
 
-    private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
     private val mutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val metricsFile: File = File(appContext.filesDir, METRICS_FILE_NAME)
 
-    private val _metrics = MutableStateFlow(createInitialMetrics())
+    private val _metrics = MutableStateFlow(StudyMetricsData())
     val metrics: StateFlow<StudyMetricsData> = _metrics.asStateFlow()
 
     init {
         scope.launch {
-            loadMetrics()
+            runCatching {
+                val legacyFile = File(appContext.filesDir, LEGACY_METRICS_FILE_NAME)
+                if (legacyFile.exists()) legacyFile.delete()
+            }
+            val initialHistory = MulberryStorageManager.loadReadingHistory(appContext)
+            _metrics.value = computeMetricsFromReadingHistory(initialHistory)
+
+            MulberryStorageManager.readingHistoryFlow.collectLatest { history ->
+                _metrics.value = computeMetricsFromReadingHistory(history)
+            }
         }
     }
 
-    private fun getTodayDateString(): String {
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    fun refresh() {
+        scope.launch {
+            val history = MulberryStorageManager.loadReadingHistory(appContext)
+            _metrics.value = computeMetricsFromReadingHistory(history)
+        }
     }
 
-    private fun getYesterdayDateString(): String {
-        val cal = Calendar.getInstance()
-        cal.add(Calendar.DAY_OF_YEAR, -1)
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
-    }
+    private fun computeMetricsFromReadingHistory(history: ReadingHistoryIndex): StudyMetricsData {
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val booksBySlug = history.books.associateBy { it.bookSlug }
 
-    private fun createInitialMetrics(): StudyMetricsData {
-        val today = getTodayDateString()
-        val cal = Calendar.getInstance()
-        val format = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-
-        val daysMap = mutableMapOf<String, Int>()
-        // Seed past 7 days with realistic study hours
-        val pastSeedMinutes = listOf(150, 110, 190, 120, 170, 0, 0)
+        // Pre-populate current week's Mon-Sun dates with 0 minutes
+        val dailyMinutesMap = mutableMapOf<String, Int>()
         for (i in 0 until 7) {
-            val c = Calendar.getInstance()
-            c.firstDayOfWeek = Calendar.MONDAY
-            c.set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
-            c.add(Calendar.DAY_OF_YEAR, i)
-            val dateStr = format.format(c.time)
-            daysMap[dateStr] = pastSeedMinutes[i]
+            val c = Calendar.getInstance().apply {
+                firstDayOfWeek = Calendar.MONDAY
+                set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                add(Calendar.DAY_OF_YEAR, i)
+            }
+            dailyMinutesMap[dateFormat.format(c.time)] = 0
         }
 
-        val subjectMap = mapOf(
-            "Pathology" to 390,     // 6.5 hrs
-            "Pharmacology" to 240,  // 4.0 hrs
-            "Microbiology" to 192,  // 3.2 hrs
-            "Anatomy" to 150,       // 2.5 hrs
-            "Physiology" to 148     // 2.4 hrs
-        )
+        val dailySecondsByDate = mutableMapOf<String, Long>()
+        val subjectSecondsMap = mutableMapOf<String, Long>()
+        var totalSecondsFromLogs = 0L
+        var totalPagesFromLogs = 0
 
-        val recent = listOf(
-            StudySessionRecord(
-                bookTitle = "Robbins Basic Pathology",
-                subject = "Pathology",
-                durationMinutes = 45,
-                pagesRead = 28,
-                timestampEpochMillis = System.currentTimeMillis() - 7200000L
-            ),
-            StudySessionRecord(
-                bookTitle = "KD Tripathi Pharmacology",
-                subject = "Pharmacology",
-                durationMinutes = 60,
-                pagesRead = 34,
-                timestampEpochMillis = System.currentTimeMillis() - 86400000L
-            ),
-            StudySessionRecord(
-                bookTitle = "Ananthanarayan Microbiology",
-                subject = "Microbiology",
-                durationMinutes = 40,
-                pagesRead = 22,
-                timestampEpochMillis = System.currentTimeMillis() - 172800000L
-            )
-        )
+        for (log in history.logs) {
+            val timestamp = if (log.endedAtEpochMillis > 0L) log.endedAtEpochMillis else log.startedAtEpochMillis
+            if (timestamp <= 0L) continue
+            val dateStr = dateFormat.format(Date(timestamp))
+            val seconds = log.durationSeconds.coerceAtLeast(0L)
+            totalSecondsFromLogs += seconds
+            totalPagesFromLogs += log.pagesVisitedCount.coerceAtLeast(0)
+
+            dailySecondsByDate[dateStr] = (dailySecondsByDate[dateStr] ?: 0L) + seconds
+
+            val rawSubject = log.subject.ifBlank {
+                booksBySlug[log.bookSlug]?.subject ?: "Medical Core"
+            }
+            val effectiveSubject = if (rawSubject.isBlank() || rawSubject.equals("General", ignoreCase = true)) {
+                "Medical Core"
+            } else {
+                rawSubject
+            }
+            subjectSecondsMap[effectiveSubject] = (subjectSecondsMap[effectiveSubject] ?: 0L) + seconds
+        }
+
+        val totalSecondsFromBooks = history.books.sumOf { it.totalTimeSeconds.coerceAtLeast(0L) }
+        val effectiveTotalSeconds = maxOf(totalSecondsFromLogs, totalSecondsFromBooks)
+        val totalStudyMinutes = if (effectiveTotalSeconds > 0L) {
+            (effectiveTotalSeconds / 60L).coerceAtLeast(1L)
+        } else {
+            0L
+        }
+
+        for ((dateStr, secs) in dailySecondsByDate) {
+            val mins = if (secs > 0L) (secs / 60L).toInt().coerceAtLeast(1) else 0
+            dailyMinutesMap[dateStr] = mins
+        }
+
+        val subjectMinutesMap = mutableMapOf<String, Int>()
+        for ((subj, secs) in subjectSecondsMap) {
+            val mins = if (secs > 0L) (secs / 60L).toInt().coerceAtLeast(1) else 0
+            if (mins > 0) {
+                subjectMinutesMap[subj] = mins
+            }
+        }
+        if (subjectMinutesMap.isEmpty() && history.books.isNotEmpty()) {
+            for (bookState in history.books) {
+                if (bookState.totalTimeSeconds > 0L || bookState.lastReadPage > 1) {
+                    val subj = if (bookState.subject.isNotBlank() && !bookState.subject.equals("General", ignoreCase = true)) {
+                        bookState.subject
+                    } else {
+                        "Medical Core"
+                    }
+                    val mins = (bookState.totalTimeSeconds / 60L).toInt().coerceAtLeast(1)
+                    subjectMinutesMap[subj] = (subjectMinutesMap[subj] ?: 0) + mins
+                }
+            }
+        }
+
+        val totalPagesFromBooks = history.books
+            .filter { it.lastReadEpochMillis > 0L }
+            .sumOf { it.lastReadPage.coerceAtLeast(0) }
+        val effectiveTotalPages = maxOf(totalPagesFromLogs, totalPagesFromBooks)
+
+        val readingVelocity = if (effectiveTotalPages > 0 && totalStudyMinutes > 0L) {
+            (totalStudyMinutes.toFloat() / effectiveTotalPages.toFloat()).coerceIn(0.2f, 30.0f)
+        } else {
+            0f
+        }
+
+        val activeDateStrings = mutableSetOf<String>()
+        activeDateStrings.addAll(dailySecondsByDate.keys)
+        for (bookState in history.books) {
+            if (bookState.lastReadEpochMillis > 0L) {
+                activeDateStrings.add(dateFormat.format(Date(bookState.lastReadEpochMillis)))
+            }
+        }
+
+        val (currentStreak, bestStreak, lastStudyDate) = calculateStreaks(activeDateStrings, dateFormat)
+
+        val recentSessions = history.logs
+            .sortedByDescending { if (it.endedAtEpochMillis > 0L) it.endedAtEpochMillis else it.startedAtEpochMillis }
+            .take(20)
+            .map { log ->
+                val rawSubj = log.subject.ifBlank {
+                    booksBySlug[log.bookSlug]?.subject ?: "Medical Core"
+                }
+                val subj = if (rawSubj.isBlank() || rawSubj.equals("General", ignoreCase = true)) "Medical Core" else rawSubj
+                val mins = if (log.durationSeconds > 0L) (log.durationSeconds / 60L).toInt().coerceAtLeast(1) else 1
+                val ts = if (log.endedAtEpochMillis > 0L) log.endedAtEpochMillis else log.startedAtEpochMillis
+                StudySessionRecord(
+                    id = log.logId,
+                    bookTitle = log.bookTitle.ifBlank { booksBySlug[log.bookSlug]?.bookTitle ?: "Medical Textbook" },
+                    subject = subj,
+                    durationMinutes = mins,
+                    pagesRead = log.pagesVisitedCount.coerceAtLeast(1),
+                    timestampEpochMillis = ts
+                )
+            }
 
         return StudyMetricsData(
             version = 1,
-            totalStudyMinutes = 1120L, // 18 hrs 40 mins
-            currentStreakDays = 5,
-            bestStreakDays = 12,
-            lastStudyDate = today,
-            totalPagesRead = 620,
-            readingVelocityMinPerPage = 1.8f,
-            dailyMinutes = daysMap,
-            subjectMinutes = subjectMap,
-            recentSessions = recent
+            totalStudyMinutes = totalStudyMinutes,
+            currentStreakDays = currentStreak,
+            bestStreakDays = bestStreak,
+            lastStudyDate = lastStudyDate,
+            totalPagesRead = effectiveTotalPages,
+            readingVelocityMinPerPage = readingVelocity,
+            dailyMinutes = dailyMinutesMap,
+            subjectMinutes = subjectMinutesMap,
+            recentSessions = recentSessions
         )
     }
 
-    private suspend fun loadMetrics(): StudyMetricsData = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            if (metricsFile.exists()) {
-                try {
-                    val json = metricsFile.readText()
-                    if (json.isNotBlank()) {
-                        val parsed = gson.fromJson(json, StudyMetricsData::class.java)
-                        if (parsed != null) {
-                            _metrics.value = parsed
-                            return@withLock parsed
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error reading $METRICS_FILE_NAME, resetting to default", e)
-                }
-            }
+    private fun calculateStreaks(
+        activeDates: Set<String>,
+        dateFormat: SimpleDateFormat
+    ): Triple<Int, Int, String> {
+        if (activeDates.isEmpty()) return Triple(0, 0, "")
+        val sortedDates = activeDates.sorted()
+        val lastStudyDate = sortedDates.last()
 
-            // If file does not exist, initialize and persist demo baseline
-            val initial = createInitialMetrics()
-            _metrics.value = initial
-            persistToDisk(initial)
-            initial
-        }
-    }
-
-    private fun persistToDisk(data: StudyMetricsData) {
-        try {
-            val tmp = File(appContext.filesDir, "$METRICS_FILE_NAME.tmp")
-            val json = gson.toJson(data)
-            FileOutputStream(tmp).use { fos ->
-                fos.write(json.toByteArray(Charsets.UTF_8))
-                fos.flush()
-                fos.fd.sync()
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                try {
-                    Files.move(tmp.toPath(), metricsFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                } catch (_: Exception) {
-                    if (metricsFile.exists()) metricsFile.delete()
-                    tmp.renameTo(metricsFile)
+        val parsedEpochDays = sortedDates.mapNotNull { str ->
+            runCatching {
+                val d = dateFormat.parse(str) ?: return@mapNotNull null
+                val cal = Calendar.getInstance().apply {
+                    time = d
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
                 }
+                (cal.timeInMillis / 86_400_000L).toInt()
+            }.getOrNull()
+        }.distinct().sorted()
+
+        if (parsedEpochDays.isEmpty()) return Triple(0, 0, lastStudyDate)
+
+        var bestStreak = 1
+        var runningStreak = 1
+        for (i in 1 until parsedEpochDays.size) {
+            if (parsedEpochDays[i] == parsedEpochDays[i - 1] + 1) {
+                runningStreak++
+                if (runningStreak > bestStreak) bestStreak = runningStreak
             } else {
-                if (metricsFile.exists()) metricsFile.delete()
-                tmp.renameTo(metricsFile)
+                runningStreak = 1
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed writing metrics to disk", e)
         }
+
+        val todayStr = dateFormat.format(Date())
+        val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+        val yesterdayStr = dateFormat.format(yesterdayCal.time)
+
+        var currentStreak = 0
+        if (activeDates.contains(todayStr) || activeDates.contains(yesterdayStr)) {
+            val checkCal = Calendar.getInstance()
+            if (!activeDates.contains(todayStr)) {
+                checkCal.add(Calendar.DAY_OF_YEAR, -1)
+            }
+            while (activeDates.contains(dateFormat.format(checkCal.time))) {
+                currentStreak++
+                checkCal.add(Calendar.DAY_OF_YEAR, -1)
+            }
+        }
+        bestStreak = maxOf(bestStreak, currentStreak)
+        return Triple(currentStreak, bestStreak, lastStudyDate)
     }
 
     suspend fun recordStudySession(
@@ -186,60 +267,28 @@ class StudyMetricsManager private constructor(private val appContext: Context) {
         pagesRead: Int
     ): Unit = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val current = _metrics.value
-            val today = getTodayDateString()
-            val yesterday = getYesterdayDateString()
+            try {
+                val slug = bookTitle.slugify().ifEmpty { "study_session" }
+                val existingState = MulberryStorageManager.getBookReadingState(appContext, slug, bookTitle)
+                val startPage = existingState?.lastReadPage?.coerceAtLeast(1) ?: 1
+                val endPage = startPage + pagesRead.coerceAtLeast(1) - 1
+                val totalPages = maxOf(existingState?.totalPages ?: 100, endPage)
 
-            val effectiveDuration = durationMinutes.coerceAtLeast(1)
-            val effectivePages = pagesRead.coerceAtLeast(1)
-
-            // Calculate streak
-            val newStreak = when (current.lastStudyDate) {
-                today -> current.currentStreakDays // Already studied today
-                yesterday -> current.currentStreakDays + 1 // Consecutive day streak continued
-                else -> 1 // Streak broken or first day
+                MulberryStorageManager.recordReadingActivity(
+                    context = appContext,
+                    bookSlug = existingState?.bookSlug ?: slug,
+                    bookTitle = bookTitle,
+                    subject = subject,
+                    lastReadPage = endPage,
+                    totalPages = totalPages,
+                    durationSeconds = (durationMinutes.coerceAtLeast(1) * 60L),
+                    startPage = startPage,
+                    endPage = endPage,
+                    pagesVisitedCount = pagesRead.coerceAtLeast(1)
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed logging study session to reading_history.json", e)
             }
-            val newBestStreak = maxOf(current.bestStreakDays, newStreak)
-
-            // Update times and counts
-            val newTotalTime = current.totalStudyMinutes + effectiveDuration
-            val newTotalPages = current.totalPagesRead + effectivePages
-            val newVelocity = (newTotalTime.toFloat() / newTotalPages.toFloat()).coerceIn(0.5f, 10.0f)
-
-            // Update daily map
-            val updatedDaily = current.dailyMinutes.toMutableMap()
-            updatedDaily[today] = (updatedDaily[today] ?: 0) + effectiveDuration
-
-            // Update subject map
-            val effectiveSubject = if (subject.isBlank() || subject.equals("General", ignoreCase = true)) "Medical Core" else subject
-            val updatedSubjects = current.subjectMinutes.toMutableMap()
-            updatedSubjects[effectiveSubject] = (updatedSubjects[effectiveSubject] ?: 0) + effectiveDuration
-
-            // Prepend session to recent sessions
-            val newSession = StudySessionRecord(
-                bookTitle = bookTitle,
-                subject = effectiveSubject,
-                durationMinutes = effectiveDuration,
-                pagesRead = effectivePages,
-                timestampEpochMillis = System.currentTimeMillis()
-            )
-            val updatedRecent = (listOf(newSession) + current.recentSessions).take(20)
-
-            val updatedMetrics = current.copy(
-                totalStudyMinutes = newTotalTime,
-                currentStreakDays = newStreak,
-                bestStreakDays = newBestStreak,
-                lastStudyDate = today,
-                totalPagesRead = newTotalPages,
-                readingVelocityMinPerPage = newVelocity,
-                dailyMinutes = updatedDaily,
-                subjectMinutes = updatedSubjects,
-                recentSessions = updatedRecent
-            )
-
-            _metrics.value = updatedMetrics
-            persistToDisk(updatedMetrics)
-            Log.d(TAG, "Logged study session: $bookTitle ($effectiveDuration mins, $effectivePages pages). Streak: $newStreak days")
         }
     }
 }

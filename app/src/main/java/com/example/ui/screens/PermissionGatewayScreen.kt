@@ -59,8 +59,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import com.example.ui.components.FluentIcons
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidGlassPreset
+import com.example.ui.components.LocalLiquidGlassBackdrop
+import com.example.ui.components.liquidGlassPress
+import com.example.ui.theme.LocalMulberryColors
 import com.example.util.PermissionUtils
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 /**
  * A minimalist full-screen permission gateway for Mulberry.
@@ -178,21 +186,30 @@ fun PermissionGatewayScreen(
         }
     }
 
-    Scaffold(
+    val colors = LocalMulberryColors.current
+    val gatewayBackdrop = rememberLayerBackdrop()
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .testTag("permission_gateway_screen"),
-        containerColor = MaterialTheme.colorScheme.background
-    ) { innerPadding ->
-        Column(
+            .background(colors.backgroundGradient)
+            .testTag("permission_gateway_screen")
+    ) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
+                .layerBackdrop(gatewayBackdrop)
+                .background(colors.backgroundGradient)
+        )
+        CompositionLocalProvider(LocalLiquidGlassBackdrop provides gatewayBackdrop) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -337,6 +354,7 @@ fun PermissionGatewayScreen(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -350,20 +368,12 @@ private fun PermissionItemCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    LiquidGlassCard(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+            .liquidGlassPress(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isGranted) {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            }
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        preset = LiquidGlassPreset.CARD
     ) {
         Row(
             modifier = Modifier

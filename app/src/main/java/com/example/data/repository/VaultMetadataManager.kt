@@ -58,44 +58,28 @@ object VaultMetadataManager {
         val metadataDir = File(vaultRootPath, ".mulberry")
         if (!metadataDir.exists()) return@withContext
 
-        // 1. Hydrate Library State
+        // 1. Clean up legacy library_state.json and hydrate progress from /sdcard/Mulberry/reading_history.json
         val libraryFile = File(metadataDir, "library_state.json")
-        val libraryJson = readAtomic(libraryFile)
-        if (!libraryJson.isNullOrBlank()) {
-            try {
-                val config = gson.fromJson(libraryJson, LibraryStateConfig::class.java)
-                if (config?.books != null && config.books.isNotEmpty()) {
-                    val dbBooks = db.bookDao().getAllBooksSync()
-                    val booksMap = dbBooks.associateBy { it.uriString }
-
-                    val toUpdate = mutableListOf<BookEntity>()
-                    for (item in config.books) {
-                        val absPath = try {
-                            File(vaultRootPath, item.relativePath).canonicalPath
-                        } catch (_: Exception) {
-                            File(vaultRootPath, item.relativePath).absolutePath
-                        }
-                        val existing = booksMap[absPath] ?: dbBooks.find {
-                            it.fileName == File(item.relativePath).name
-                        }
-                        if (existing != null) {
-                            val updated = existing.copy(
-                                isFavorite = item.isFavorite || existing.isFavorite,
-                                lastReadPage = maxOf(existing.lastReadPage, item.lastPage),
-                                pageCount = if (item.totalPages > 1) item.totalPages else existing.pageCount,
-                                progressPercent = maxOf(existing.progressPercent, item.progressPercent.toInt()),
-                                lastReadTimestamp = maxOf(existing.lastReadTimestamp, item.lastReadTimestamp)
-                            )
-                            toUpdate.add(updated)
-                        }
-                    }
-                    if (toUpdate.isNotEmpty()) {
-                        db.bookDao().updateBooks(toUpdate)
+        if (libraryFile.exists()) {
+            runCatching { libraryFile.delete() }
+        }
+        try {
+            val readingHistory = com.example.util.MulberryStorageManager.loadReadingHistory(ctx)
+            if (readingHistory.books.isNotEmpty()) {
+                val dbBooks = db.bookDao().getAllBooksSync()
+                val toUpdate = mutableListOf<BookEntity>()
+                for (existing in dbBooks) {
+                    val hydrated = com.example.util.MulberryStorageManager.applyReadingHistoryToBook(existing, readingHistory)
+                    if (hydrated != existing) {
+                        toUpdate.add(hydrated)
                     }
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
+                if (toUpdate.isNotEmpty()) {
+                    db.bookDao().updateBooks(toUpdate)
+                }
             }
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
 
         // 2. Hydrate Study Tasks
@@ -154,7 +138,12 @@ object VaultMetadataManager {
         val db = MulberryDatabase.getInstance(ctx)
         val metadataDir = getMetadataDir(vaultRootPath)
 
-        // 1. Persist Books & Library State
+        // Clean up legacy library_state.json since reading progress lives in /sdcard/Mulberry/reading_history.json
+        val legacyLibState = File(metadataDir, "library_state.json")
+        if (legacyLibState.exists()) {
+            runCatching { legacyLibState.delete() }
+        }
+
         val vaultIdInt = vaultId.toIntOrNull() ?: -1
         val dbBooks = if (vaultIdInt != -1) {
             db.bookDao().getBooksByVaultSync(vaultIdInt)
@@ -162,31 +151,7 @@ object VaultMetadataManager {
             db.bookDao().getAllBooksSync().filter { it.uriString.startsWith(vaultRootPath) }
         }
 
-        val stateItems = dbBooks.map { book ->
-            val relPath = try {
-                File(book.uriString).toRelativeString(rootDir)
-            } catch (_: Exception) {
-                book.fileName
-            }
-            BookStateItem(
-                relativePath = relPath,
-                lastPage = book.lastReadPage,
-                totalPages = book.pageCount,
-                progressPercent = book.progressPercent.toFloat(),
-                isFavorite = book.isFavorite,
-                lastReadTimestamp = book.lastReadTimestamp
-            )
-        }
-
-        val libraryConfig = LibraryStateConfig(
-            version = 1,
-            lastUpdated = System.currentTimeMillis(),
-            books = stateItems
-        )
-        val libraryJson = gson.toJson(libraryConfig)
-        writeAtomic(File(metadataDir, "library_state.json"), libraryJson)
-
-        // 2. Persist Tasks
+        // Persist Tasks only
         val allTasks = db.agendaTaskDao().getAllTasksSync()
         val taskItems = allTasks.map { task ->
             val relPath = if (task.linkedBookId != null) {

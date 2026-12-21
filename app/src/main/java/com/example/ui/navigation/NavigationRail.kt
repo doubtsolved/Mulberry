@@ -9,8 +9,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,14 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
@@ -57,10 +48,16 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.FluentIcons
+import com.example.ui.components.LiquidGlassPreset
+import com.example.ui.components.LocalLiquidGlassBackdrop
 import com.example.ui.components.MulberryExpressiveLogo
-import com.example.ui.components.fluidGlassPressEffect
+import com.example.ui.components.liquidGlass
+import com.example.ui.components.liquidGlassPress
 import com.example.ui.theme.LocalMulberryColors
 import com.example.ui.theme.PoppinsFamily
+import com.kyant.backdrop.backdrops.emptyBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -86,6 +83,9 @@ fun MulberryNavigationRail(
     val colors = LocalMulberryColors.current
     val coroutineScope = rememberCoroutineScope()
     val activeTabs = remember(tabs) { if (tabs.isEmpty()) MulberryTab.entries else tabs }
+    val ambientBackdrop = LocalLiquidGlassBackdrop.current ?: remember { emptyBackdrop() }
+    val railExportedBackdrop = rememberLayerBackdrop()
+    val pillBackdrop = rememberCombinedBackdrop(ambientBackdrop, railExportedBackdrop)
 
     // Tab measured vertical positions: Map<MulberryTab, Pair<OffsetYPx, HeightPx>>
     var tabBounds by remember { mutableStateOf(mapOf<MulberryTab, Pair<Float, Float>>()) }
@@ -132,50 +132,7 @@ fun MulberryNavigationRail(
     val stretchScaleY = 1f + (distanceY / (targetHeight.coerceAtLeast(64f) * 2.2f)).coerceIn(0f, 0.22f)
     val movingDown = targetOffsetY >= offsetYAnimatable.value
 
-    // Optical refraction chromatic dispersion gradient border (light-bending prism edge)
-    val refractivePrismBrush = remember(colors.isDark, colors.primary, colors.borderSubtle) {
-        Brush.sweepGradient(
-            colors = listOf(
-                if (colors.isDark) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.75f),
-                colors.primary.copy(alpha = 0.30f),
-                if (colors.isDark) Color(0xFF67E8F9).copy(alpha = 0.22f) else Color(0xFF06B6D4).copy(alpha = 0.32f),
-                colors.borderSubtle.copy(alpha = 0.35f),
-                if (colors.isDark) Color(0xFFFDE047).copy(alpha = 0.18f) else Color(0xFFF59E0B).copy(alpha = 0.22f),
-                if (colors.isDark) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.75f)
-            )
-        )
-    }
-
-    // Caustic internal refraction sheen
-    val causticSheenBrush = remember(colors.isDark, colors.primary) {
-        Brush.verticalGradient(
-            0.0f to (if (colors.isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.48f)),
-            0.45f to colors.primary.copy(alpha = 0.08f),
-            1.0f to Color.Transparent
-        )
-    }
-
-    // Translucent glass pill gradient with soft blur depth and specular reflection
-    val pillGlassBrush = remember(colors.surfaceCard, colors.surface, colors.primary) {
-        Brush.verticalGradient(
-            colors = listOf(
-                colors.surfaceCard.copy(alpha = 0.65f),
-                colors.surface.copy(alpha = 0.45f),
-                colors.surfaceCard.copy(alpha = 0.55f)
-            )
-        )
-    }
-
-    val pillGlowBorder = remember(colors.isDark, colors.primary) {
-        Brush.verticalGradient(
-            colors = listOf(
-                if (colors.isDark) Color.White.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.85f),
-                colors.primary.copy(alpha = 0.45f)
-            )
-        )
-    }
-
-    // Floating vertical dock container detached from edges (no outer background wall)
+    // Floating vertical dock container detached from edges
     Box(
         modifier = modifier
             .fillMaxHeight()
@@ -184,76 +141,43 @@ fun MulberryNavigationRail(
             .padding(start = 14.dp, end = 6.dp, top = 16.dp, bottom = 16.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Multi-layered refractive frosted glass vertical capsule dock (70% opacity with prism border & caustic sheen)
+        // Real Kyant0/AndroidLiquidGlass vertical capsule dock
         Box(
             modifier = Modifier
                 .width(72.dp)
                 .heightIn(min = 248.dp, max = 324.dp)
                 .fillMaxHeight(0.76f)
-                .shadow(
-                    elevation = 14.dp,
+                .liquidGlass(
+                    preset = LiquidGlassPreset.DOCK,
                     shape = CircleShape,
-                    spotColor = colors.primary.copy(alpha = 0.22f),
-                    ambientColor = Color.Black.copy(alpha = 0.20f)
+                    backdrop = LocalLiquidGlassBackdrop.current,
+                    exportedBackdrop = railExportedBackdrop
                 )
-                .clip(CircleShape)
-                .background(colors.surface.copy(alpha = 0.70f), CircleShape)
-                .border(1.dp, refractivePrismBrush, CircleShape)
-                .drawBehind {
-                    // Refractive caustic internal sheen
-                    drawRoundRect(
-                        brush = causticSheenBrush,
-                        size = Size(size.width, size.height * 0.52f),
-                        cornerRadius = CornerRadius(size.width / 2f, size.width / 2f)
-                    )
-                }
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
-                // 1. Vertically Sliding Elastic Liquid Pill Indicator with optical blur translucency
+                // 1. Vertically Sliding Elastic Liquid Glass Lens Pill Indicator
                 if (hasInitializedTarget) {
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(0, offsetYAnimatable.value.roundToInt()) }
                             .height(with(LocalDensity.current) { heightAnimatable.value.toDp() })
                             .fillMaxWidth()
-                            .graphicsLayer {
-                                scaleY = stretchScaleY
-                                transformOrigin = TransformOrigin(
-                                    pivotFractionX = 0.5f,
-                                    pivotFractionY = if (movingDown) 0.20f else 0.80f
-                                )
-                            }
-                            .clip(CircleShape)
-                            .shadow(
-                                elevation = 6.dp,
+                            .liquidGlass(
+                                preset = LiquidGlassPreset.ACTIVE_PILL,
                                 shape = CircleShape,
-                                spotColor = colors.primary.copy(alpha = 0.25f),
-                                ambientColor = Color.Black.copy(alpha = 0.10f)
+                                backdrop = pillBackdrop,
+                                layerBlock = {
+                                    scaleY = stretchScaleY
+                                    transformOrigin = TransformOrigin(
+                                        pivotFractionX = 0.5f,
+                                        pivotFractionY = if (movingDown) 0.20f else 0.80f
+                                    )
+                                }
                             )
-                            // Translucent blurred glass lens background
-                            .background(pillGlassBrush)
-                            .border(
-                                width = 1.dp,
-                                brush = pillGlowBorder,
-                                shape = CircleShape
-                            )
-                            .drawBehind {
-                                // Inner specular refraction sheen on top half of pill
-                                drawRoundRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.White.copy(alpha = if (colors.isDark) 0.22f else 0.55f),
-                                            Color.Transparent
-                                        )
-                                    ),
-                                    size = Size(size.width, size.height * 0.48f),
-                                    cornerRadius = CornerRadius(size.width / 2f, size.width / 2f)
-                                )
-                            }
                     )
                 }
 
@@ -276,7 +200,7 @@ fun MulberryNavigationRail(
                                     val size = coordinates.size
                                     tabBounds = tabBounds + (tab to Pair(localPos.y, size.height.toFloat()))
                                 }
-                                .fluidGlassPressEffect(
+                                .liquidGlassPress(
                                     onClick = {
                                         if (!isSelected) {
                                             onTabSelected(tab)

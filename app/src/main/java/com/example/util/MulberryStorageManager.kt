@@ -3,15 +3,29 @@ package com.example.util
 import android.content.Context
 import android.os.Environment
 import android.util.Log
+import com.example.data.MulberryDatabase
 import com.example.data.dao.BookDao
 import com.example.data.model.BookEntity
+import com.example.data.schedule.model.BookReadingState
+import com.example.data.schedule.model.ReadingActivityLog
+import com.example.data.schedule.model.ReadingHistoryIndex
 import com.google.gson.GsonBuilder
 import com.google.gson.annotations.SerializedName
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileReader
 import java.io.FileWriter
+import java.util.UUID
 
 /**
  * Metadata record stored in /sdcard/Mulberry/downloaded_books.json
@@ -78,7 +92,7 @@ data class DownloadedExternalIndex(
 )
 
 /**
- * Individual reading session or milestone entry
+ * Individual reading session or milestone entry (retained for one-time migration only)
  */
 data class ReadingSessionLog(
     @SerializedName("timestamp") val timestamp: Long = System.currentTimeMillis(),
@@ -89,8 +103,7 @@ data class ReadingSessionLog(
 )
 
 /**
- * Detailed structured reading telemetry per book stored in /sdcard/Mulberry/.schedule/reading_progress.json
- * Enables rich dashboard analytics, streaks, and reading history.
+ * Legacy structured reading telemetry per book (retained for one-time migration only)
  */
 data class BookReadingProgressRecord(
     @SerializedName("id") val id: String = "",
@@ -110,7 +123,7 @@ data class BookReadingProgressRecord(
 )
 
 /**
- * Root telemetry payload stored at /sdcard/Mulberry/.schedule/reading_progress.json
+ * Legacy root telemetry payload (retained for one-time migration only)
  */
 data class ReadingProgressTelemetryIndex(
     @SerializedName("version") val version: Int = 1,
@@ -122,19 +135,60 @@ data class ReadingProgressTelemetryIndex(
 )
 
 /**
- * Manages physical offline storage for Project Mulberry:
+ * Manages physical offline storage and unified reading progress for Project Mulberry:
  * - Direct storage directory: /sdcard/Mulberry/
+ * - Single source of truth for reading progress & history: /sdcard/Mulberry/reading_history.json
  * - Catalog-indexed tracking file: /sdcard/Mulberry/downloaded_books.json
  */
 object MulberryStorageManager {
     private const val TAG = "MulberryStorageManager"
     const val TRACKING_FILE_NAME = "downloaded_books.json"
+    const val STUDY_PLANNER_FILE_NAME = "study_planner.json"
+    const val READING_HISTORY_FILE_NAME = "reading_history.json"
+    const val EXTERNAL_TRACKING_FILE_NAME = "downloaded_external.json"
 
     private val gson by lazy {
         GsonBuilder()
             .setPrettyPrinting()
             .disableHtmlEscaping()
             .create()
+    }
+
+    private val historyMutex = Mutex()
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _readingHistoryFlow = MutableStateFlow(ReadingHistoryIndex())
+    val readingHistoryFlow: StateFlow<ReadingHistoryIndex> = _readingHistoryFlow.asStateFlow()
+
+    @Volatile
+    private var isHistoryLoaded = false
+
+    /**
+     * Resolves a canonical, non-empty bookSlug from any available identifier so reading progress
+     * is never dropped or mismatched across Desk, Library, and ReaderActivity.
+     */
+    fun resolveCanonicalSlug(
+        slug: String = "",
+        title: String = "",
+        filePath: String = "",
+        bookId: Int = -1
+    ): String {
+        val cleanSlug = slug.trim()
+        if (cleanSlug.isNotBlank()) return cleanSlug
+
+        if (filePath.isNotBlank() && !filePath.startsWith("content://")) {
+            val fileNameNoExt = File(filePath).nameWithoutExtension.trim()
+            if (fileNameNoExt.isNotBlank() && !fileNameNoExt.startsWith("ephemeral_")) {
+                return fileNameNoExt.slugify().ifEmpty { fileNameNoExt }
+            }
+        }
+
+        if (title.isNotBlank()) {
+            val slugFromTitle = title.slugify()
+            if (slugFromTitle.isNotBlank()) return slugFromTitle
+        }
+
+        return if (bookId != -1) "book_$bookId" else "unknown_book"
     }
 
     /**
@@ -179,9 +233,6 @@ object MulberryStorageManager {
         return File(dir, "$slug.bin")
     }
 
-    const val STUDY_PLANNER_FILE_NAME = "study_planner.json"
-    const val READING_HISTORY_FILE_NAME = "reading_history.json"
-
     /**
      * Resolves the primary study planner file at /sdcard/Mulberry/study_planner.json
      */
@@ -199,21 +250,48 @@ object MulberryStorageManager {
     }
 
     /**
-     * Reads and parses /sdcard/Mulberry/reading_history.json with automatic one-time migration.
+     * Removes deprecated overlapping progress files so only /sdcard/Mulberry/reading_history.json
+     * and /sdcard/Mulberry/.history/collection.json remain on disk.
      */
-    fun loadReadingHistory(context: Context): com.example.data.schedule.model.ReadingHistoryIndex {
+    private fun cleanupDeprecatedProgressFiles(context: Context) {
+        runCatching {
+            val legacyScheduleProgress = getReadingProgressJsonFile(context)
+            if (legacyScheduleProgress.exists()) legacyScheduleProgress.delete()
+
+            val legacyActivityEvents = File(File(getMulberryDirectory(context), ".history"), "activity_events.json")
+            if (legacyActivityEvents.exists()) legacyActivityEvents.delete()
+
+            val legacyInternalMetrics = File(context.filesDir, "study_analytics_metrics.json")
+            if (legacyInternalMetrics.exists()) legacyInternalMetrics.delete()
+        }
+    }
+
+    /**
+     * Reads and parses /sdcard/Mulberry/reading_history.json with automatic one-time migration
+     * from legacy files and updates readingHistoryFlow.
+     */
+    fun loadReadingHistory(context: Context): ReadingHistoryIndex {
         val file = getReadingHistoryJsonFile(context)
         if (file.exists() && file.length() > 0L) {
             val content = SafeFileWriter.readSafely(file)
             if (!content.isNullOrBlank()) {
                 val parsed = runCatching {
-                    gson.fromJson(content, com.example.data.schedule.model.ReadingHistoryIndex::class.java)
+                    gson.fromJson(content, ReadingHistoryIndex::class.java)
                 }.getOrNull()
-                if (parsed != null) return parsed
+                if (parsed != null) {
+                    val sanitized = parsed.copy(
+                        books = parsed.books ?: emptyList(),
+                        logs = parsed.logs ?: emptyList()
+                    )
+                    _readingHistoryFlow.value = sanitized
+                    isHistoryLoaded = true
+                    cleanupDeprecatedProgressFiles(context)
+                    return sanitized
+                }
             }
         }
 
-        // Automatic one-time migration from /sdcard/Mulberry/.schedule/reading_progress.json
+        // Automatic one-time migration from /sdcard/Mulberry/.schedule/reading_progress.json if present
         val legacyFile = getReadingProgressJsonFile(context)
         if (legacyFile.exists() && legacyFile.length() > 0L) {
             try {
@@ -222,38 +300,43 @@ object MulberryStorageManager {
                     val legacyIndex = gson.fromJson(legacyContent, ReadingProgressTelemetryIndex::class.java)
                     if (legacyIndex != null && legacyIndex.books.isNotEmpty()) {
                         val migratedBooks = legacyIndex.books.map { b ->
-                            com.example.data.schedule.model.BookReadingState(
-                                bookSlug = b.slug.ifEmpty { "book_${b.id}" },
+                            BookReadingState(
+                                bookSlug = resolveCanonicalSlug(slug = b.slug, title = b.title),
                                 bookTitle = b.title,
                                 subject = b.subject,
-                                lastReadPage = b.lastReadPage,
+                                lastReadPage = b.lastReadPage.coerceAtLeast(1),
                                 totalPages = b.totalPages.coerceAtLeast(1),
-                                progressPercent = b.progressPercent,
+                                progressPercent = b.progressPercent.coerceIn(0, 100),
                                 lastReadEpochMillis = b.lastReadEpochMillis,
-                                totalTimeSeconds = (b.cumulativePagesRead * 120L) // 2 min/page estimate for legacy
+                                totalTimeSeconds = (b.cumulativePagesRead * 120L)
                             )
                         }
                         val migratedLogs = legacyIndex.books.flatMap { b ->
+                            val resolvedSlug = resolveCanonicalSlug(slug = b.slug, title = b.title)
                             b.history.map { h ->
-                                com.example.data.schedule.model.ReadingActivityLog(
-                                    bookSlug = b.slug.ifEmpty { "book_${b.id}" },
+                                ReadingActivityLog(
+                                    bookSlug = resolvedSlug,
                                     bookTitle = b.title,
+                                    subject = b.subject,
                                     startedAtEpochMillis = h.timestamp - (h.durationMinutes * 60_000L),
                                     endedAtEpochMillis = h.timestamp,
                                     durationSeconds = (h.durationMinutes * 60L).coerceAtLeast(h.pagesRead * 120L),
-                                    startPage = h.startPage,
-                                    endPage = h.endPage,
+                                    startPage = h.startPage.coerceAtLeast(1),
+                                    endPage = h.endPage.coerceAtLeast(1),
                                     pagesVisitedCount = h.pagesRead.coerceAtLeast(1)
                                 )
                             }
                         }
-                        val migratedHistory = com.example.data.schedule.model.ReadingHistoryIndex(
+                        val migratedHistory = ReadingHistoryIndex(
                             version = 2,
                             updatedAt = System.currentTimeMillis(),
                             books = migratedBooks,
                             logs = migratedLogs
                         )
                         SafeFileWriter.writeAtomically(file, gson.toJson(migratedHistory))
+                        cleanupDeprecatedProgressFiles(context)
+                        _readingHistoryFlow.value = migratedHistory
+                        isHistoryLoaded = true
                         Log.i(TAG, "Successfully migrated legacy reading_progress.json to reading_history.json")
                         return migratedHistory
                     }
@@ -263,12 +346,122 @@ object MulberryStorageManager {
             }
         }
 
-        return com.example.data.schedule.model.ReadingHistoryIndex()
+        cleanupDeprecatedProgressFiles(context)
+        val empty = ReadingHistoryIndex()
+        _readingHistoryFlow.value = empty
+        isHistoryLoaded = true
+        return empty
     }
 
     /**
-     * Persists truthful reading activity recorded in ReaderActivity to /sdcard/Mulberry/reading_history.json
-     * using SafeFileWriter.writeAtomically().
+     * Looks up a book's saved reading state from /sdcard/Mulberry/reading_history.json
+     * by matching slug, slugified title, or title.
+     */
+    fun getBookReadingState(
+        context: Context,
+        bookSlug: String,
+        bookTitle: String = ""
+    ): BookReadingState? {
+        val index = if (isHistoryLoaded) _readingHistoryFlow.value else loadReadingHistory(context)
+        val slugTrimmed = bookSlug.trim()
+        val titleTrimmed = bookTitle.trim()
+        val titleSlug = if (titleTrimmed.isNotEmpty()) titleTrimmed.slugify() else ""
+
+        return index.books.firstOrNull { state ->
+            (slugTrimmed.isNotEmpty() && state.bookSlug.equals(slugTrimmed, ignoreCase = true)) ||
+                (titleSlug.isNotEmpty() && state.bookSlug.equals(titleSlug, ignoreCase = true)) ||
+                (titleTrimmed.isNotEmpty() && state.bookTitle.equals(titleTrimmed, ignoreCase = true))
+        }
+    }
+
+    /**
+     * Overlays the canonical reading progress from /sdcard/Mulberry/reading_history.json onto a BookEntity.
+     */
+    fun applyReadingHistoryToBook(
+        book: BookEntity,
+        history: ReadingHistoryIndex = _readingHistoryFlow.value
+    ): BookEntity {
+        val canonicalSlug = resolveCanonicalSlug(
+            slug = book.slug,
+            title = book.title,
+            filePath = book.binFilePath.ifEmpty { book.uriString },
+            bookId = book.id
+        )
+        val state = history.books.firstOrNull {
+            (book.slug.isNotBlank() && it.bookSlug.equals(book.slug, ignoreCase = true)) ||
+                it.bookSlug.equals(canonicalSlug, ignoreCase = true) ||
+                (book.title.isNotBlank() && it.bookTitle.equals(book.title, ignoreCase = true))
+        } ?: return book
+
+        val resolvedTotalPages = if (state.totalPages > 1) state.totalPages else book.pageCount.coerceAtLeast(1)
+        val clampedPage = state.lastReadPage.coerceIn(1, resolvedTotalPages)
+        val computedPercent = ((clampedPage.toFloat() / resolvedTotalPages.toFloat()) * 100f)
+            .toInt()
+            .coerceIn(0, 100)
+        val effectivePercent = if (state.lastReadEpochMillis > 0L && clampedPage > 1 && computedPercent == 0) {
+            1
+        } else {
+            state.progressPercent.coerceAtLeast(computedPercent).coerceIn(0, 100)
+        }
+
+        return book.copy(
+            slug = book.slug.ifEmpty { canonicalSlug },
+            lastReadPage = clampedPage,
+            pageCount = resolvedTotalPages,
+            progressPercent = effectivePercent,
+            lastReadTimestamp = maxOf(book.lastReadTimestamp, state.lastReadEpochMillis)
+        )
+    }
+
+    /**
+     * Non-cancellable, mutex-protected flush of reading progress and session activity to
+     * /sdcard/Mulberry/reading_history.json AND Room database cache.
+     * Safe to invoke from ReaderActivity.onPause(), back navigation, or debounced page turns.
+     */
+    fun flushReadingProgressAsync(
+        context: Context,
+        bookId: Int = -1,
+        bookPath: String = "",
+        bookSlug: String,
+        bookTitle: String,
+        subject: String,
+        lastReadPage: Int,
+        totalPages: Int,
+        deltaDurationSeconds: Long,
+        startPage: Int,
+        endPage: Int,
+        pagesVisitedCount: Int,
+        sessionId: String? = null,
+        sessionLogId: String? = null,
+        sessionStartedAtMillis: Long = 0L,
+        recordLogEntry: Boolean = true
+    ) {
+        val appContext = context.applicationContext
+        appScope.launch {
+            recordReadingActivity(
+                context = appContext,
+                bookId = bookId,
+                bookPath = bookPath,
+                bookSlug = bookSlug,
+                bookTitle = bookTitle,
+                subject = subject,
+                lastReadPage = lastReadPage,
+                totalPages = totalPages,
+                durationSeconds = deltaDurationSeconds,
+                startPage = startPage,
+                endPage = endPage,
+                pagesVisitedCount = pagesVisitedCount,
+                sessionId = sessionId,
+                sessionLogId = sessionLogId,
+                sessionStartedAtMillis = sessionStartedAtMillis,
+                recordLogEntry = recordLogEntry
+            )
+        }
+    }
+
+    /**
+     * Persists truthful reading activity to /sdcard/Mulberry/reading_history.json
+     * using SafeFileWriter.writeAtomically() under historyMutex and syncs Room BookDao.
      */
     suspend fun recordReadingActivity(
         context: Context,
@@ -281,54 +474,157 @@ object MulberryStorageManager {
         startPage: Int,
         endPage: Int,
         pagesVisitedCount: Int,
-        sessionId: String? = null
-    ) = withContext(Dispatchers.IO) {
-        if (bookSlug.isBlank()) return@withContext
-        try {
-            val historyFile = getReadingHistoryJsonFile(context)
-            val current = loadReadingHistory(context)
-            val totalSafePages = totalPages.coerceAtLeast(1)
-            val clampedPage = lastReadPage.coerceIn(1, totalSafePages)
-            val percent = ((clampedPage.toFloat() / totalSafePages.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        sessionId: String? = null,
+        bookId: Int = -1,
+        bookPath: String = "",
+        sessionLogId: String? = null,
+        sessionStartedAtMillis: Long = 0L,
+        recordLogEntry: Boolean = true
+    ) = withContext(Dispatchers.IO + NonCancellable) {
+        val appContext = context.applicationContext
+        val db = runCatching { MulberryDatabase.getInstance(appContext) }.getOrNull()
+        val bookDao = db?.bookDao()
 
-            val existingBookState = current.books.find { it.bookSlug == bookSlug }
-            val updatedBookState = com.example.data.schedule.model.BookReadingState(
-                bookSlug = bookSlug,
-                bookTitle = bookTitle.ifEmpty { existingBookState?.bookTitle ?: "" },
-                subject = subject.ifEmpty { existingBookState?.subject ?: "" },
-                lastReadPage = clampedPage,
-                totalPages = totalSafePages,
-                progressPercent = percent,
-                lastReadEpochMillis = System.currentTimeMillis(),
-                totalTimeSeconds = (existingBookState?.totalTimeSeconds ?: 0L) + durationSeconds.coerceAtLeast(0L)
-            )
+        val dbBook = runCatching {
+            when {
+                bookSlug.isNotBlank() -> bookDao?.getBookBySlug(bookSlug)
+                bookId != -1 -> bookDao?.getBookById(bookId)
+                else -> null
+            } ?: bookDao?.getAllBooksSync()?.firstOrNull {
+                (bookId != -1 && it.id == bookId) ||
+                    (bookPath.isNotBlank() && (it.binFilePath == bookPath || it.uriString == bookPath)) ||
+                    (bookTitle.isNotBlank() && it.title.equals(bookTitle, ignoreCase = true))
+            }
+        }.getOrNull()
 
-            val newLog = com.example.data.schedule.model.ReadingActivityLog(
-                sessionId = sessionId,
-                bookSlug = bookSlug,
-                bookTitle = bookTitle,
-                startedAtEpochMillis = System.currentTimeMillis() - (durationSeconds * 1000L),
-                endedAtEpochMillis = System.currentTimeMillis(),
-                durationSeconds = durationSeconds.coerceAtLeast(0L),
-                startPage = startPage.coerceAtLeast(1),
-                endPage = endPage.coerceAtLeast(1),
-                pagesVisitedCount = pagesVisitedCount.coerceAtLeast(1)
-            )
+        val canonicalSlug = resolveCanonicalSlug(
+            slug = bookSlug.ifEmpty { dbBook?.slug ?: "" },
+            title = bookTitle.ifEmpty { dbBook?.title ?: "" },
+            filePath = bookPath.ifEmpty { dbBook?.binFilePath?.ifEmpty { dbBook.uriString } ?: "" },
+            bookId = if (bookId != -1) bookId else (dbBook?.id ?: -1)
+        )
+        if (canonicalSlug.isBlank()) return@withContext
 
-            val updatedBooks = current.books.filter { it.bookSlug != bookSlug } + updatedBookState
-            val updatedLogs = current.logs + newLog
+        val now = System.currentTimeMillis()
+        val resolvedTitle = bookTitle.ifBlank { dbBook?.title ?: canonicalSlug }
+        val resolvedSubject = subject.ifBlank { dbBook?.subject ?: "" }
+        val totalSafePages = maxOf(totalPages, dbBook?.pageCount ?: 1, 1)
+        val clampedPage = lastReadPage.coerceIn(1, totalSafePages)
+        val rawPercent = ((clampedPage.toFloat() / totalSafePages.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        val effectivePercent = if (clampedPage > 1 && rawPercent == 0) 1 else rawPercent
+        val safeDeltaSeconds = durationSeconds.coerceAtLeast(0L)
 
-            val updatedIndex = current.copy(
-                version = 2,
-                updatedAt = System.currentTimeMillis(),
-                books = updatedBooks,
-                logs = updatedLogs
-            )
+        historyMutex.withLock {
+            try {
+                val historyFile = getReadingHistoryJsonFile(appContext)
+                val current = loadReadingHistory(appContext)
 
-            SafeFileWriter.writeAtomically(historyFile, gson.toJson(updatedIndex))
-            Log.d(TAG, "Recorded reading activity for $bookSlug: visited $pagesVisitedCount pages, $durationSeconds sec")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed recording reading activity", e)
+                val existingBookState = current.books.firstOrNull {
+                    it.bookSlug.equals(canonicalSlug, ignoreCase = true) ||
+                        (resolvedTitle.isNotBlank() && it.bookTitle.equals(resolvedTitle, ignoreCase = true))
+                }
+
+                val updatedBookState = BookReadingState(
+                    bookSlug = canonicalSlug,
+                    bookTitle = resolvedTitle.ifEmpty { existingBookState?.bookTitle ?: "" },
+                    subject = resolvedSubject.ifEmpty { existingBookState?.subject ?: "" },
+                    lastReadPage = clampedPage,
+                    totalPages = totalSafePages,
+                    progressPercent = effectivePercent,
+                    lastReadEpochMillis = now,
+                    totalTimeSeconds = (existingBookState?.totalTimeSeconds ?: 0L) + safeDeltaSeconds
+                )
+
+                val updatedBooks = current.books.filterNot {
+                    it.bookSlug.equals(canonicalSlug, ignoreCase = true) ||
+                        (resolvedTitle.isNotBlank() && it.bookTitle.equals(resolvedTitle, ignoreCase = true))
+                } + updatedBookState
+
+                val updatedLogs = if (recordLogEntry) {
+                    val targetLogId = sessionLogId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                    val existingLogIndex = current.logs.indexOfFirst { it.logId == targetLogId }
+
+                    if (existingLogIndex >= 0) {
+                        val existingLog = current.logs[existingLogIndex]
+                        val mergedLog = existingLog.copy(
+                            sessionId = sessionId ?: existingLog.sessionId,
+                            bookSlug = canonicalSlug,
+                            bookTitle = resolvedTitle.ifEmpty { existingLog.bookTitle },
+                            subject = resolvedSubject.ifEmpty { existingLog.subject },
+                            endedAtEpochMillis = now,
+                            durationSeconds = existingLog.durationSeconds + safeDeltaSeconds,
+                            endPage = endPage.coerceIn(1, totalSafePages),
+                            pagesVisitedCount = maxOf(existingLog.pagesVisitedCount, pagesVisitedCount.coerceAtLeast(1))
+                        )
+                        current.logs.toMutableList().apply {
+                            set(existingLogIndex, mergedLog)
+                        }
+                    } else {
+                        val startedMillis = if (sessionStartedAtMillis > 0L) {
+                            sessionStartedAtMillis
+                        } else {
+                            now - (safeDeltaSeconds * 1000L)
+                        }
+                        val newLog = ReadingActivityLog(
+                            logId = targetLogId,
+                            sessionId = sessionId,
+                            bookSlug = canonicalSlug,
+                            bookTitle = resolvedTitle,
+                            subject = resolvedSubject,
+                            startedAtEpochMillis = startedMillis,
+                            endedAtEpochMillis = now,
+                            durationSeconds = safeDeltaSeconds,
+                            startPage = startPage.coerceIn(1, totalSafePages),
+                            endPage = endPage.coerceIn(1, totalSafePages),
+                            pagesVisitedCount = pagesVisitedCount.coerceAtLeast(1)
+                        )
+                        current.logs + newLog
+                    }
+                } else {
+                    current.logs
+                }
+
+                val updatedIndex = current.copy(
+                    version = 2,
+                    updatedAt = now,
+                    books = updatedBooks,
+                    logs = updatedLogs
+                )
+
+                SafeFileWriter.writeAtomically(historyFile, gson.toJson(updatedIndex))
+                _readingHistoryFlow.value = updatedIndex
+                isHistoryLoaded = true
+                Log.d(TAG, "Updated reading_history.json for $canonicalSlug: page $clampedPage/$totalSafePages ($effectivePercent%), +${safeDeltaSeconds}s")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed writing reading_history.json", e)
+            }
+        }
+
+        // Synchronize Room BookDao immediately so all UI StateFlows reflect the updated progress
+        if (bookDao != null) {
+            runCatching {
+                if (dbBook != null) {
+                    bookDao.updateBook(
+                        dbBook.copy(
+                            slug = dbBook.slug.ifEmpty { canonicalSlug },
+                            lastReadPage = clampedPage,
+                            pageCount = totalSafePages,
+                            progressPercent = effectivePercent,
+                            lastReadTimestamp = now
+                        )
+                    )
+                } else {
+                    if (bookId != -1) {
+                        bookDao.updateReadingProgress(bookId, clampedPage, effectivePercent, now)
+                    }
+                    bookDao.updateReadingProgressBySlug(canonicalSlug, clampedPage, effectivePercent, now)
+                    if (bookPath.isNotBlank()) {
+                        bookDao.updateProgress(bookPath, clampedPage, totalSafePages, effectivePercent.toFloat(), now)
+                    }
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "Failed syncing Room BookDao after reading_history update", e)
+            }
         }
     }
 
@@ -361,37 +657,62 @@ object MulberryStorageManager {
     }
 
     /**
-     * Legacy reading progress loader (falls back to unified history if available)
+     * Reads reading progress from unified /sdcard/Mulberry/reading_history.json
      */
     fun loadReadingProgress(context: Context): ReadingProgressTelemetryIndex {
-        val file = getReadingProgressJsonFile(context)
-        if (!file.exists() || file.length() == 0L) {
-            return ReadingProgressTelemetryIndex(
-                storageDirectory = getScheduleDirectory(context).absolutePath
+        val history = loadReadingHistory(context)
+        val records = history.books.map { state ->
+            val bookLogs = history.logs.filter { it.bookSlug.equals(state.bookSlug, ignoreCase = true) }
+            BookReadingProgressRecord(
+                id = state.bookSlug,
+                slug = state.bookSlug,
+                title = state.bookTitle,
+                subject = state.subject,
+                lastReadPage = state.lastReadPage,
+                totalPages = state.totalPages,
+                progressPercent = state.progressPercent,
+                lastReadEpochMillis = state.lastReadEpochMillis,
+                cumulativePagesRead = bookLogs.sumOf { it.pagesVisitedCount },
+                isCompleted = state.progressPercent >= 100,
+                history = bookLogs.map { log ->
+                    ReadingSessionLog(
+                        timestamp = log.endedAtEpochMillis,
+                        startPage = log.startPage,
+                        endPage = log.endPage,
+                        pagesRead = log.pagesVisitedCount,
+                        durationMinutes = (log.durationSeconds / 60L).toInt().coerceAtLeast(1)
+                    )
+                }
             )
         }
-        return try {
-            FileReader(file).use { reader ->
-                gson.fromJson(reader, ReadingProgressTelemetryIndex::class.java)
-                    ?: ReadingProgressTelemetryIndex(storageDirectory = getScheduleDirectory(context).absolutePath)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed reading reading_progress.json", e)
-            ReadingProgressTelemetryIndex(storageDirectory = getScheduleDirectory(context).absolutePath)
-        }
+        return ReadingProgressTelemetryIndex(
+            version = 2,
+            updatedAt = history.updatedAt,
+            storageDirectory = getMulberryDirectory(context).absolutePath,
+            totalBooksTracked = records.size,
+            totalPagesCompleted = records.sumOf { it.cumulativePagesRead },
+            books = records
+        )
     }
 
     /**
-     * Legacy reading progress recorder. Writes to unified reading_history.json as well.
+     * Records reading progress to unified /sdcard/Mulberry/reading_history.json.
      */
     suspend fun recordReadingProgress(
         context: Context,
         book: BookEntity,
         newLastReadPage: Int
     ) = withContext(Dispatchers.IO) {
-        val slug = book.slug.ifEmpty { "book_${book.id}" }
+        val slug = resolveCanonicalSlug(
+            slug = book.slug,
+            title = book.title,
+            filePath = book.binFilePath.ifEmpty { book.uriString },
+            bookId = book.id
+        )
         recordReadingActivity(
             context = context,
+            bookId = book.id,
+            bookPath = book.binFilePath.ifEmpty { book.uriString },
             bookSlug = slug,
             bookTitle = book.title,
             subject = book.subject,
@@ -400,7 +721,8 @@ object MulberryStorageManager {
             durationSeconds = 0L,
             startPage = newLastReadPage,
             endPage = newLastReadPage,
-            pagesVisitedCount = 1
+            pagesVisitedCount = 1,
+            recordLogEntry = false
         )
     }
 
@@ -437,12 +759,13 @@ object MulberryStorageManager {
     }
 
     /**
-     * Resolves all downloaded books as BookEntity objects for collection management and shelf binding.
+     * Resolves all downloaded books as BookEntity objects hydrated with /sdcard/Mulberry/reading_history.json.
      */
     fun loadDownloadedBooks(context: Context): List<BookEntity> {
         val index = loadTrackingIndex(context)
+        val history = loadReadingHistory(context)
         return index.books.map { meta ->
-            BookEntity(
+            val rawBook = BookEntity(
                 id = (meta.id.hashCode() and 0x7FFFFFFF),
                 slug = meta.id,
                 title = meta.title,
@@ -452,12 +775,13 @@ object MulberryStorageManager {
                 year = meta.year,
                 subject = meta.subject,
                 type = meta.type,
-                pageCount = meta.totalPages,
+                pageCount = meta.totalPages.coerceAtLeast(1),
                 sizeMb = meta.sizeMb,
                 coverUrl = meta.coverUrl,
                 binFilePath = meta.localPath,
                 isDownloaded = true
             )
+            applyReadingHistoryToBook(rawBook, history)
         }
     }
 
@@ -526,7 +850,6 @@ object MulberryStorageManager {
         )
 
         currentBooks.add(record)
-        // Sort by title for neat organization
         currentBooks.sortBy { it.title }
 
         val newIndex = currentIndex.copy(
@@ -554,12 +877,14 @@ object MulberryStorageManager {
     }
 
     /**
-     * Scans /sdcard/Mulberry/ and synchronizes database state with physical .bin files and JSON index.
+     * Scans /sdcard/Mulberry/ and synchronizes database state with physical .bin files,
+     * downloaded_books.json, AND /sdcard/Mulberry/reading_history.json (single source of truth).
      */
     suspend fun syncDiskWithDatabase(context: Context, bookDao: BookDao) = withContext(Dispatchers.IO) {
         try {
             val dir = getMulberryDirectory(context)
             val index = loadTrackingIndex(context)
+            val history = loadReadingHistory(context)
             val allBooks = bookDao.getAllBooksSync()
             val bookMap = allBooks.associateBy { it.slug.ifEmpty { "book_${it.id}" } }
 
@@ -595,7 +920,6 @@ object MulberryStorageManager {
                         binFilePath = bin.absolutePath,
                         fileSizeBytes = bin.length()
                     )
-                    // Also record to index
                     recordDownloadedBook(context, book, bin)
                 }
             }
@@ -615,12 +939,25 @@ object MulberryStorageManager {
                     }
                 }
             }
+
+            // 4. Hydrate all books in Room DB from /sdcard/Mulberry/reading_history.json
+            if (history.books.isNotEmpty()) {
+                val refreshedBooks = bookDao.getAllBooksSync()
+                val booksToUpdate = mutableListOf<BookEntity>()
+                for (dbBook in refreshedBooks) {
+                    val hydrated = applyReadingHistoryToBook(dbBook, history)
+                    if (hydrated != dbBook) {
+                        booksToUpdate.add(hydrated)
+                    }
+                }
+                if (booksToUpdate.isNotEmpty()) {
+                    bookDao.updateBooks(booksToUpdate)
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error synchronizing disk with database: ${e.message}", e)
         }
     }
-
-    const val EXTERNAL_TRACKING_FILE_NAME = "downloaded_external.json"
 
     fun getExternalTrackingJsonFile(context: Context): File {
         val dir = getMulberryDirectory(context)
@@ -665,17 +1002,17 @@ object MulberryStorageManager {
 
     fun isBookInMulberry(context: Context, fileName: String, fileSizeBytes: Long): Boolean {
         val downloaded = loadTrackingIndex(context)
-        if (downloaded.books.any { 
-            it.fileName.equals(fileName, ignoreCase = true) || 
-            (fileSizeBytes > 0 && it.fileSizeBytes == fileSizeBytes) 
-        }) {
+        if (downloaded.books.any {
+                it.fileName.equals(fileName, ignoreCase = true) ||
+                    (fileSizeBytes > 0 && it.fileSizeBytes == fileSizeBytes)
+            }) {
             return true
         }
         val external = loadDownloadedExternal(context)
         val cleanTitle = cleanBookTitle(fileName)
-        return external.books.any { 
-            it.title.equals(cleanTitle, ignoreCase = true) || 
-            it.title.equals(fileName, ignoreCase = true)
+        return external.books.any {
+            it.title.equals(cleanTitle, ignoreCase = true) ||
+                it.title.equals(fileName, ignoreCase = true)
         }
     }
 }

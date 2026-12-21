@@ -86,21 +86,10 @@ fun CustomizeTabsSheet(
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
-    ModalBottomSheet(
+    LiquidGlassModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.surface,
-        scrimColor = Color.Black.copy(alpha = 0.5f),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 12.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(colors.borderSubtle.copy(alpha = 0.7f))
-            )
-        },
+        scrimColor = Color.Black.copy(alpha = 0.48f),
         modifier = modifier.testTag("customize_tabs_bottom_sheet")
     ) {
         Column(
@@ -570,13 +559,10 @@ fun CustomizeTabsSheet(
             Spacer(modifier = Modifier.height(4.dp))
 
             // Done Button
-            Button(
+            LiquidGlassButton(
                 onClick = onDismiss,
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = Color.White
-                ),
+                contentColor = Color.White,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)

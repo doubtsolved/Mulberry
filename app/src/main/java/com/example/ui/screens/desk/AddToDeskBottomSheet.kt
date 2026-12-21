@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import com.example.ui.components.LiquidGlassButton
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -111,11 +112,9 @@ fun AddToDeskBottomSheet(
         "Clinical Manual"
     )
 
-    ModalBottomSheet(
+    com.example.ui.components.LiquidGlassModalBottomSheet(
         onDismissRequest = { if (!isProcessing) onDismissRequest() },
         sheetState = sheetState,
-        containerColor = colors.surface,
-        contentColor = colors.textPrimary,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -333,11 +332,11 @@ fun AddToDeskBottomSheet(
             Spacer(modifier = Modifier.height(24.dp))
 
             // Action Button
-            Button(
+            LiquidGlassButton(
                 onClick = {
                     if (bookTitle.isBlank()) {
                         Toast.makeText(context, "Please enter a valid title", Toast.LENGTH_SHORT).show()
-                        return@Button
+                        return@LiquidGlassButton
                     }
                     isProcessing = true
                     coroutineScope.launch {
@@ -366,7 +365,6 @@ fun AddToDeskBottomSheet(
                 },
                 enabled = !isProcessing && bookTitle.isNotBlank(),
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)

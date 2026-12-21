@@ -36,8 +36,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -84,6 +82,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.FluentIcons
+import com.example.ui.components.LiquidGlassPreset
+import com.example.ui.components.liquidGlass
+import com.example.ui.components.liquidGlassHeader
 import com.example.ui.theme.InterFamily
 import com.example.ui.theme.LocalMulberryColors
 import com.example.ui.theme.PoppinsFamily
@@ -143,11 +144,11 @@ fun ReaderTopBarScreen(
     val coroutineScope = rememberCoroutineScope()
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Unified 56.dp persistent header surface matching the active theme background
-        Surface(
-            color = colors.background,
-            shadowElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
+        // Unified 56.dp persistent Liquid Glass header matching active theme
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlassHeader()
         ) {
             AnimatedContent(
                 targetState = isSearchActive,
@@ -358,11 +359,14 @@ fun ReaderTopBarScreen(
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically()
         ) {
-            Surface(
-                color = colors.surfaceCard,
-                border = BorderStroke(0.5.dp, colors.borderSubtle),
-                shadowElevation = 3.dp,
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlass(
+                        preset = LiquidGlassPreset.OVERLAY,
+                        shape = androidx.compose.ui.graphics.RectangleShape,
+                        drawBottomHairline = true
+                    )
             ) {
                 Row(
                     modifier = Modifier
@@ -414,11 +418,9 @@ fun ReaderTopBarScreen(
 
     // Compose Table of Contents ModalBottomSheet
     if (showTocSheet) {
-        ModalBottomSheet(
+        com.example.ui.components.LiquidGlassModalBottomSheet(
             onDismissRequest = { showTocSheet = false },
             sheetState = tocSheetState,
-            containerColor = colors.surface,
-            contentColor = colors.textPrimary,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             ReaderTocSheetContent(
@@ -443,11 +445,9 @@ fun ReaderTopBarScreen(
 
     // Compose More Options ModalBottomSheet
     if (showMoreMenu) {
-        ModalBottomSheet(
+        com.example.ui.components.LiquidGlassModalBottomSheet(
             onDismissRequest = { showMoreMenu = false },
             sheetState = moreSheetState,
-            containerColor = colors.surface,
-            contentColor = colors.textPrimary,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             ReaderMoreMenuContent(
@@ -503,11 +503,9 @@ fun ReaderTopBarScreen(
 
     // Compose Eye Relax & Spread Settings ModalBottomSheet
     if (showEyeRelaxSheet) {
-        ModalBottomSheet(
+        com.example.ui.components.LiquidGlassModalBottomSheet(
             onDismissRequest = { showEyeRelaxSheet = false },
             sheetState = eyeRelaxSheetState,
-            containerColor = colors.surface,
-            contentColor = colors.textPrimary,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             modifier = Modifier.testTag("eye_relax_bottom_sheet")
         ) {
@@ -727,7 +725,7 @@ fun SearchTopBarContent(
                         modifier = Modifier.size(28.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Close,
+                            imageVector = FluentIcons.Dismiss24Regular,
                             contentDescription = "Clear",
                             tint = colors.textSecondary,
                             modifier = Modifier.size(16.dp)
@@ -852,7 +850,7 @@ fun ReaderTocSheetContent(
             }
             IconButton(onClick = onClose) {
                 Icon(
-                    imageVector = Icons.Default.Close,
+                    imageVector = FluentIcons.Dismiss24Regular,
                     contentDescription = "Close",
                     tint = colors.textPrimary,
                     modifier = Modifier.size(22.dp)

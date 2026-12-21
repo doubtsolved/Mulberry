@@ -93,7 +93,12 @@ class MulberryViewModel(application: Application) : AndroidViewModel(application
         snipDao = db.snipDao()
     )
     val downloadManager = com.example.util.BookDownloadManager.getInstance(application, db.bookDao())
-    val downloadedBooks: StateFlow<List<BookEntity>> = repository.downloadedBooks.stateIn(
+    val downloadedBooks: StateFlow<List<BookEntity>> = combine(
+        repository.downloadedBooks,
+        com.example.util.MulberryStorageManager.readingHistoryFlow
+    ) { books, history ->
+        books.map { com.example.util.MulberryStorageManager.applyReadingHistoryToBook(it, history) }
+    }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -270,7 +275,12 @@ class MulberryViewModel(application: Application) : AndroidViewModel(application
         initialValue = null
     )
 
-    val allBooks: StateFlow<List<BookEntity>> = repository.allBooks.stateIn(
+    val allBooks: StateFlow<List<BookEntity>> = combine(
+        repository.allBooks,
+        com.example.util.MulberryStorageManager.readingHistoryFlow
+    ) { books, history ->
+        books.map { com.example.util.MulberryStorageManager.applyReadingHistoryToBook(it, history) }
+    }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -504,6 +514,8 @@ class MulberryViewModel(application: Application) : AndroidViewModel(application
                     runCatching { announcementRepository.fetchAnnouncements() }
                 }
                 repository.syncCatalog()
+                com.example.util.MulberryStorageManager.loadReadingHistory(getApplication())
+                com.example.util.MulberryStorageManager.syncDiskWithDatabase(getApplication(), db.bookDao())
 
                 // 2. Sync active local vault if available
                 val currentVault = activeVault.value ?: allVaults.value.firstOrNull()
@@ -908,15 +920,6 @@ class MulberryViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closeReader() {
-        val book = _currentReadingBook.value
-        val page = _readerCurrentPage.value
-        val total = _readerTotalPages.value
-        if (book != null) {
-            viewModelScope.launch {
-                val percent = if (total > 0) ((page.toFloat() / total.toFloat()) * 100).toInt().coerceIn(0, 100) else 0
-                repository.updateReadingProgress(book.id, page, percent)
-            }
-        }
         _isReaderOpen.value = false
         _currentReadingBook.value = null
     }
@@ -927,9 +930,12 @@ class MulberryViewModel(application: Application) : AndroidViewModel(application
         _readerCurrentPage.value = clamped
         val book = _currentReadingBook.value
         if (book != null) {
-            viewModelScope.launch {
-                val percent = if (total > 0) ((clamped.toFloat() / total.toFloat()) * 100).toInt().coerceIn(0, 100) else 0
-                repository.updateReadingProgress(book.id, clamped, percent)
+            viewModelScope.launch(Dispatchers.IO) {
+                com.example.util.MulberryStorageManager.recordReadingProgress(
+                    context = getApplication(),
+                    book = book.copy(pageCount = maxOf(book.pageCount, total)),
+                    newLastReadPage = clamped
+                )
             }
         }
     }

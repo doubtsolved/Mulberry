@@ -95,20 +95,9 @@ fun SharedBookActionModal(
 
     val bookSlug = book.slug.ifEmpty { "book_${book.id}" }
 
-    ModalBottomSheet(
+    com.example.ui.components.LiquidGlassModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.surfaceCard,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 8.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(colors.borderSubtle)
-            )
-        },
         modifier = Modifier.testTag("shared_book_action_modal")
     ) {
         Column(
@@ -219,7 +208,7 @@ fun SharedBookActionModal(
             Spacer(modifier = Modifier.height(18.dp))
 
             // Primary CTA: Resume Reading / Open Book
-            Button(
+            LiquidGlassButton(
                 onClick = {
                     onDismiss()
                     onResumeReading(book)
@@ -228,11 +217,7 @@ fun SharedBookActionModal(
                     .fillMaxWidth()
                     .height(48.dp)
                     .testTag("action_resume_reading"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary
-                )
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(
                     imageVector = FluentIcons.BookOpen24Regular,
@@ -448,7 +433,7 @@ fun SharedBookActionModal(
                 }
             },
             confirmButton = {
-                Button(
+                LiquidGlassButton(
                     onClick = {
                         if (newCollectionName.isNotBlank()) {
                             MulberryHistoryManager.addCollection(context, newCollectionName, newCollectionDesc)
@@ -465,7 +450,7 @@ fun SharedBookActionModal(
                             onAddToCollection(book)
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                    shape = RoundedCornerShape(14.dp)
                 ) {
                     Text("Create & Add", color = colors.onPrimary)
                 }

@@ -53,3 +53,10 @@
 -dontwarn com.tom_roush.pdfbox.**
 -dontwarn com.gemalto.jp2.**
 -dontwarn org.bouncycastle.**
+
+# ------------------------------------------------------------------------------
+# Kyant0/AndroidLiquidGlass (Backdrop) ProGuard Rules
+# ------------------------------------------------------------------------------
+-keep class com.kyant.backdrop.** { *; }
+-dontwarn com.kyant.backdrop.**
+-dontwarn com.kyant.shapes.**

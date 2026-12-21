@@ -1,6 +1,6 @@
 {
-  "summary":  "Implementation plan for redesigning the \"Contribute to Mulberry\" modal sheet with the new layout, Microsoft Fluent icons, UPI support card, external PDF reader launch for resource contributions, GitHub link, Telegram channel deep-link with browser fallback, and release sharing across Settings and Library screens.",
-  "updatedAt":  "2026-10-25T10:01:33.563202694Z",
+  "summary":  "Comprehensive implementation plan to fix all reading progress tracking bugs on book open/close/app restart and unify all book progress, study dashboard metrics, and weekly reading telemetry into /sdcard/Mulberry/reading_history.json as the single source of truth.",
+  "updatedAt":  "2026-11-09T07:18:56.969352330Z",
   "requestFeedback":  true,
   "userFacing":  true
 }

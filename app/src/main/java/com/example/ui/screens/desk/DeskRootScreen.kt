@@ -99,9 +99,16 @@ import coil.request.ImageRequest
 import com.example.data.model.BookEntity
 import com.example.data.model.VaultEntity
 import com.example.data.schedule.model.ReadingSession
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.pointer.pointerInput
 import com.example.ui.components.ContributionLiveStatusCard
 import com.example.ui.components.FluentIcons
-import com.example.ui.components.fluidGlassPressEffect
+import com.example.ui.components.LiquidGlassModalBottomSheet
+import com.example.ui.components.LiquidGlassPreset
+import com.example.ui.components.LiquidGlassSearchFilterBar
+import com.example.ui.components.liquidGlass
+import com.example.ui.components.liquidGlassPress
 import com.example.ui.reader.ReaderActivity
 import com.example.ui.theme.InterFamily
 import com.example.ui.theme.LocalMulberryColors
@@ -156,8 +163,13 @@ fun DeskRootScreen(
     // Collapsible folders on The Shelf (collapsed set, default empty so all subjects are expanded)
     var collapsedFolders by remember { mutableStateOf(setOf<String>()) }
 
-    // Subject filter chip state for Shelf
+    // Subject filter chip & expandable search state for Shelf
     var selectedSubject by remember { mutableStateOf("All") }
+    var deskSearchQuery by remember { mutableStateOf("") }
+    var isDeskSearchExpanded by remember { mutableStateOf(false) }
+    var deskCollapseSignal by remember { mutableStateOf(0) }
+    val wideShelfListState = rememberLazyListState()
+    val portraitListState = rememberLazyListState()
 
     // Dynamic list of subjects from downloaded books
     val availableSubjects = remember(downloadedBooks) {
@@ -170,15 +182,20 @@ fun DeskRootScreen(
         list
     }
 
-    // Filter downloaded books by selected subject chip
-    val filteredDownloadedBooks = remember(downloadedBooks, selectedSubject) {
-        if (selectedSubject == "All") {
-            downloadedBooks
-        } else {
-            downloadedBooks.filter { book ->
+    // Filter downloaded books by selected subject chip and live search query
+    val filteredDownloadedBooks = remember(downloadedBooks, selectedSubject, deskSearchQuery) {
+        val q = deskSearchQuery.trim()
+        downloadedBooks.filter { book ->
+            val matchesSubject = selectedSubject == "All" ||
                 book.subject.equals(selectedSubject, ignoreCase = true) ||
-                        book.tagsCsv.contains(selectedSubject, ignoreCase = true)
-            }
+                book.tagsCsv.contains(selectedSubject, ignoreCase = true)
+            val matchesQuery = q.isEmpty() ||
+                book.title.contains(q, ignoreCase = true) ||
+                book.author.contains(q, ignoreCase = true) ||
+                book.subject.contains(q, ignoreCase = true) ||
+                book.type.contains(q, ignoreCase = true) ||
+                book.tagsCsv.contains(q, ignoreCase = true)
+            matchesSubject && matchesQuery
         }
     }
 
@@ -204,6 +221,19 @@ fun DeskRootScreen(
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isWideScreen = configuration.screenWidthDp >= 600 || isLandscape
 
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                com.example.util.MulberryStorageManager.loadReadingHistory(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val onOpenBook: (BookEntity) -> Unit = { book ->
         val finalPath = book.binFilePath.ifEmpty { book.uriString }
             .ifEmpty {
@@ -214,7 +244,8 @@ fun DeskRootScreen(
             context = context,
             bookPath = finalPath,
             bookTitle = book.title,
-            bookId = book.id
+            bookId = book.id,
+            bookSlug = book.slug
         )
     }
 
@@ -371,9 +402,13 @@ fun DeskRootScreen(
 
                 // RIGHT PANE (The Shelf - Downloaded Storage with embedded progress covers)
                 LazyColumn(
+                    state = wideShelfListState,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxHeight(),
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { deskCollapseSignal++ })
+                        },
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
@@ -385,29 +420,28 @@ fun DeskRootScreen(
                         )
                     }
 
-                    // Horizontal Subject Filter Chips Row
-                    if (downloadedBooks.isNotEmpty() && availableSubjects.size > 2) {
+                    // Merged Expandable Search & Subject Filter Pills Row
+                    if (downloadedBooks.isNotEmpty()) {
                         item(key = "shelf_subject_chips_wide") {
-                            LazyRow(
-                                contentPadding = PaddingValues(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(
-                                    items = availableSubjects,
-                                    key = { subject -> "desk_chip_wide_$subject" }
-                                ) { subject ->
+                            LiquidGlassSearchFilterBar(
+                                query = deskSearchQuery,
+                                onQueryChange = { deskSearchQuery = it },
+                                isExpanded = isDeskSearchExpanded,
+                                onExpandedChange = { isDeskSearchExpanded = it },
+                                placeholder = "Search downloaded books...",
+                                filterItems = if (availableSubjects.size > 2) availableSubjects else emptyList(),
+                                selectedFilter = selectedSubject,
+                                onFilterSelected = { subject ->
                                     val isSelected = selectedSubject.equals(subject, ignoreCase = true)
-                                    DeskSubjectFilterChip(
-                                        label = subject,
-                                        isSelected = isSelected,
-                                        testTag = "desk_subject_chip_wide_$subject",
-                                        onClick = {
-                                            selectedSubject = if (isSelected && subject != "All") "All" else subject
-                                        }
-                                    )
-                                }
-                            }
+                                    selectedSubject = if (isSelected && subject != "All") "All" else subject
+                                },
+                                horizontalPadding = 0.dp,
+                                searchButtonTestTag = "desk_search_expand_button_wide",
+                                searchInputTestTag = "desk_search_input_wide",
+                                chipTestTagPrefix = "desk_subject_chip_wide",
+                                listScrollInProgress = wideShelfListState.isScrollInProgress,
+                                collapseSignal = deskCollapseSignal
+                            )
                         }
                     }
 
@@ -433,13 +467,20 @@ fun DeskRootScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "No books downloaded for \"$selectedSubject\"",
+                                        text = if (deskSearchQuery.isNotBlank()) {
+                                            "No downloaded books match \"$deskSearchQuery\""
+                                        } else {
+                                            "No books downloaded for \"$selectedSubject\""
+                                        },
                                         fontFamily = PoppinsFamily,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 14.sp,
                                         color = colors.textPrimary
                                     )
-                                    TextButton(onClick = { selectedSubject = "All" }) {
+                                    TextButton(onClick = {
+                                        selectedSubject = "All"
+                                        deskSearchQuery = ""
+                                    }) {
                                         Text("Show All Books", color = colors.primary, fontFamily = InterFamily)
                                     }
                                 }
@@ -479,7 +520,12 @@ fun DeskRootScreen(
         } else {
             // PORTRAIT SINGLE-COLUMN FLUID LAYOUT
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                state = portraitListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { deskCollapseSignal++ })
+                    },
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -577,29 +623,28 @@ fun DeskRootScreen(
                     )
                 }
 
-                // Horizontal Subject Filter Chips Row
-                if (downloadedBooks.isNotEmpty() && availableSubjects.size > 2) {
+                // Merged Expandable Search & Subject Filter Pills Row
+                if (downloadedBooks.isNotEmpty()) {
                     item(key = "shelf_subject_chips") {
-                        LazyRow(
-                            contentPadding = PaddingValues(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            items(
-                                items = availableSubjects,
-                                key = { subject -> "desk_chip_$subject" }
-                            ) { subject ->
+                        LiquidGlassSearchFilterBar(
+                            query = deskSearchQuery,
+                            onQueryChange = { deskSearchQuery = it },
+                            isExpanded = isDeskSearchExpanded,
+                            onExpandedChange = { isDeskSearchExpanded = it },
+                            placeholder = "Search downloaded books...",
+                            filterItems = if (availableSubjects.size > 2) availableSubjects else emptyList(),
+                            selectedFilter = selectedSubject,
+                            onFilterSelected = { subject ->
                                 val isSelected = selectedSubject.equals(subject, ignoreCase = true)
-                                DeskSubjectFilterChip(
-                                    label = subject,
-                                    isSelected = isSelected,
-                                    testTag = "desk_subject_chip_$subject",
-                                    onClick = {
-                                        selectedSubject = if (isSelected && subject != "All") "All" else subject
-                                    }
-                                )
-                            }
-                        }
+                                selectedSubject = if (isSelected && subject != "All") "All" else subject
+                            },
+                            horizontalPadding = 0.dp,
+                            searchButtonTestTag = "desk_search_expand_button",
+                            searchInputTestTag = "desk_search_input",
+                            chipTestTagPrefix = "desk_subject_chip",
+                            listScrollInProgress = portraitListState.isScrollInProgress,
+                            collapseSignal = deskCollapseSignal
+                        )
                     }
                 }
 
@@ -625,13 +670,20 @@ fun DeskRootScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "No books downloaded for \"$selectedSubject\"",
+                                    text = if (deskSearchQuery.isNotBlank()) {
+                                        "No downloaded books match \"$deskSearchQuery\""
+                                    } else {
+                                        "No books downloaded for \"$selectedSubject\""
+                                    },
                                     fontFamily = PoppinsFamily,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 14.sp,
                                     color = colors.textPrimary
                                 )
-                                TextButton(onClick = { selectedSubject = "All" }) {
+                                TextButton(onClick = {
+                                    selectedSubject = "All"
+                                    deskSearchQuery = ""
+                                }) {
                                     Text("Show All Books", color = colors.primary, fontFamily = InterFamily)
                                 }
                             }
@@ -673,20 +725,9 @@ fun DeskRootScreen(
 
     // SHELF ACTIONS BOTTOM SHEET (Triggered on Long Press)
     selectedShelfBook?.let { book ->
-        ModalBottomSheet(
+        LiquidGlassModalBottomSheet(
             onDismissRequest = { selectedShelfBook = null },
-            sheetState = shelfSheetState,
-            containerColor = colors.surfaceCard,
-            dragHandle = {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 12.dp, bottom = 8.dp)
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(colors.borderSubtle)
-                )
-            }
+            sheetState = shelfSheetState
         ) {
             Column(
                 modifier = Modifier
@@ -726,7 +767,8 @@ fun DeskRootScreen(
                             context = context,
                             bookPath = finalPath,
                             bookTitle = book.title,
-                            bookId = book.id
+                            bookId = book.id,
+                            bookSlug = book.slug
                         )
                     }
                 )
@@ -857,13 +899,15 @@ fun DeskRootScreen(
                 )
             },
             confirmButton = {
-                Button(
+                com.example.ui.components.LiquidGlassButton(
                     onClick = {
                         deskViewModel.deleteDownloadedBook(book)
                         bookPendingDelete = null
                         Toast.makeText(context, "Download removed from shelf", Toast.LENGTH_SHORT).show()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentDanger)
+                    shape = RoundedCornerShape(14.dp),
+                    tintOverride = colors.accentDanger.copy(alpha = 0.86f),
+                    contentColor = Color.White
                 ) {
                     Text("Delete", color = Color.White)
                 }
@@ -976,91 +1020,6 @@ private fun DeskTopAppBar(
         showGlassBackground = true,
         avatarTestTag = "desk_profile_avatar_button"
     )
-}
-
-@Composable
-private fun DeskSubjectFilterChip(
-    label: String,
-    isSelected: Boolean,
-    testTag: String,
-    onClick: () -> Unit
-) {
-    val colors = LocalMulberryColors.current
-
-    val topBgColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            colors.primary.copy(alpha = 0.96f)
-        } else {
-            if (colors.isDark) colors.surfaceCard.copy(alpha = 0.85f)
-            else colors.surfaceTint.copy(alpha = 0.72f)
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "desk_chip_top_bg"
-    )
-
-    val bottomBgColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            colors.primary.copy(alpha = 0.88f)
-        } else {
-            if (colors.isDark) colors.surface.copy(alpha = 0.78f)
-            else colors.surfaceCard.copy(alpha = 0.92f)
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "desk_chip_bottom_bg"
-    )
-
-    val topBorderColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            Color.White.copy(alpha = if (colors.isDark) 0.45f else 0.72f)
-        } else {
-            if (colors.isDark) Color.White.copy(alpha = 0.22f)
-            else colors.primary.copy(alpha = 0.30f)
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "desk_chip_top_border"
-    )
-
-    val bottomBorderColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            colors.primary
-        } else {
-            colors.borderSubtle.copy(alpha = if (colors.isDark) 0.70f else 0.95f)
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "desk_chip_bottom_border"
-    )
-
-    val textColor by animateColorAsState(
-        targetValue = if (isSelected) Color.White else colors.textPrimary.copy(alpha = 0.85f),
-        animationSpec = tween(durationMillis = 200),
-        label = "desk_chip_text"
-    )
-
-    Box(
-        modifier = Modifier
-            .testTag(testTag)
-            .fluidGlassPressEffect(onClick = onClick)
-            .clip(CircleShape)
-            .background(
-                brush = Brush.verticalGradient(listOf(topBgColor, bottomBgColor)),
-                shape = CircleShape
-            )
-            .border(
-                width = if (isSelected) 1.25.dp else 1.dp,
-                brush = Brush.verticalGradient(listOf(topBorderColor, bottomBorderColor)),
-                shape = CircleShape
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontFamily = InterFamily,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            fontSize = 12.5.sp,
-            color = textColor,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-        )
-    }
 }
 
 private fun getInitials(name: String): String {
@@ -1417,8 +1376,12 @@ private fun DeskShelfBookCard(
     }
 
     val totalPages = book.pageCount.coerceAtLeast(1)
-    val readPages = book.lastReadPage.coerceIn(0, totalPages)
-    val percent = ((readPages.toFloat() / totalPages.toFloat()) * 100f).toInt().coerceIn(0, 100)
+    val hasStartedReading = book.lastReadTimestamp > 0L || book.lastReadPage > 1 || book.progressPercent > 0
+    val readPages = if (hasStartedReading) book.lastReadPage.coerceIn(1, totalPages) else 0
+    val percent = if (hasStartedReading) {
+        if (book.progressPercent > 0) book.progressPercent.coerceIn(1, 100)
+        else ((readPages.toFloat() / totalPages.toFloat()) * 100f).toInt().coerceIn(1, 100)
+    } else 0
     val progressFraction = (percent / 100f).coerceIn(0f, 1f)
 
     val interactionSource = remember { MutableInteractionSource() }

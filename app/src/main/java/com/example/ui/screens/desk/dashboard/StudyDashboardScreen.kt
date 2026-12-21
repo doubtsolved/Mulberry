@@ -71,6 +71,10 @@ fun StudyDashboardScreen(
     val metricsManager = remember { StudyMetricsManager.getInstance(context) }
     val metrics by metricsManager.metrics.collectAsState()
 
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        metricsManager.refresh()
+    }
+
     BackHandler {
         onClose()
     }

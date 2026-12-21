@@ -89,6 +89,7 @@ data class ReadingActivityLog(
     @SerializedName("sessionId") val sessionId: String? = null,
     @SerializedName("bookSlug") val bookSlug: String,
     @SerializedName("bookTitle") val bookTitle: String = "",
+    @SerializedName("subject") val subject: String = "",
     @SerializedName("startedAtEpochMillis") val startedAtEpochMillis: Long = System.currentTimeMillis(),
     @SerializedName("endedAtEpochMillis") val endedAtEpochMillis: Long = System.currentTimeMillis(),
     @SerializedName("durationSeconds") val durationSeconds: Long = 0L,

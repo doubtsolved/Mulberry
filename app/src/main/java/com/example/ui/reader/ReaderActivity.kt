@@ -104,11 +104,18 @@ class ReaderActivity : AppCompatActivity() {
         const val EXTRA_SESSION_ID = "EXTRA_SESSION_ID"
         const val EXTRA_BOOK_SLUG = "EXTRA_BOOK_SLUG"
 
-        fun launch(context: Context, bookPath: String, bookTitle: String, bookId: Int = -1) {
+        fun launch(
+            context: Context,
+            bookPath: String,
+            bookTitle: String,
+            bookId: Int = -1,
+            bookSlug: String = ""
+        ) {
             val intent = Intent(context, ReaderActivity::class.java).apply {
                 putExtra(EXTRA_BOOK_PATH, bookPath)
                 putExtra(EXTRA_BOOK_TITLE, bookTitle)
                 putExtra(EXTRA_BOOK_ID, bookId)
+                if (bookSlug.isNotBlank()) putExtra(EXTRA_BOOK_SLUG, bookSlug)
             }
             if (context is Activity) {
                 val options = ActivityOptionsCompat.makeCustomAnimation(
@@ -158,7 +165,9 @@ class ReaderActivity : AppCompatActivity() {
     private var bookTitle: String = ""
     private var bookId: Int = -1
     private var bookSlug: String = ""
+    private var resolvedSubject: String = ""
     private var sessionId: String? = null
+    private val sessionLogId: String = java.util.UUID.randomUUID().toString()
     private var sessionStartPage: Int = -1
     private var sessionEndPage: Int = -1
     private var maxPageReached: Int = 1
@@ -169,6 +178,10 @@ class ReaderActivity : AppCompatActivity() {
     private var recordedExtraPagesCount: Int = 0
     private var initialOpenedPage: Int = 1
     private var hasLoggedSessionCompleted: Boolean = false
+    private var debouncedSaveJob: Job? = null
+    private var lastFlushedPage: Int = -1
+    private var lastFlushedSeconds: Long = -1L
+    private var lastFlushedVisitedCount: Int = -1
 
     private val readerLoadState = mutableStateOf<ReaderLoadState>(ReaderLoadState.Loading)
     private var prepareJob: Job? = null
@@ -248,7 +261,8 @@ class ReaderActivity : AppCompatActivity() {
         // Hook system back gesture
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                saveReadingProgress()
+                foldActiveResumeTime()
+                saveReadingProgress(isFinalFlush = true)
                 finish()
             }
         })
@@ -263,6 +277,14 @@ class ReaderActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         resumeTimestamp = System.currentTimeMillis()
+    }
+
+    private fun foldActiveResumeTime() {
+        if (resumeTimestamp > 0L) {
+            val activeSeconds = ((System.currentTimeMillis() - resumeTimestamp) / 1000).coerceAtLeast(0L)
+            accumulatedActiveSeconds += activeSeconds
+            resumeTimestamp = System.currentTimeMillis()
+        }
     }
 
     private fun handleExternalPdfUri(uri: Uri) {
@@ -482,49 +504,80 @@ class ReaderActivity : AppCompatActivity() {
                 thumbnailManager = tManager
                 searchManager = sManager
 
-                // Restore last read page from database only if not launching a specific study session
-                if (sessionStartPage <= 0) {
-                    try {
-                        val db = MulberryDatabase.getInstance(applicationContext)
-                        val book = if (bookId != -1) {
-                            db.bookDao().getBookById(bookId)
-                        } else {
-                            db.bookDao().getAllBooksSync().find { it.uriString == bookPath || it.binFilePath == bookPath }
+                // Resolve canonical bookSlug and book metadata
+                var dbBookEntity: com.example.data.model.BookEntity? = null
+                try {
+                    val db = MulberryDatabase.getInstance(applicationContext)
+                    dbBookEntity = when {
+                        bookId != -1 -> db.bookDao().getBookById(bookId)
+                        bookSlug.isNotBlank() -> db.bookDao().getBookBySlug(bookSlug)
+                        else -> db.bookDao().getAllBooksSync().find {
+                            it.uriString == bookPath ||
+                                it.binFilePath == bookPath ||
+                                (bookTitle.isNotBlank() && it.title.equals(bookTitle, ignoreCase = true))
                         }
-                        if (book != null && book.lastReadPage > 0) {
-                            withContext(Dispatchers.Main) {
-                                val zeroIdx = (book.lastReadPage - 1).coerceIn(0, detectedPageCount - 1)
-                                currentSinglePage.intValue = zeroIdx
-                                singlePageTargetJump.intValue = zeroIdx
-                            }
-                        }
-                    } catch (_: Throwable) {}
-                }
+                    }
+                } catch (_: Throwable) {}
 
                 val extIndex = com.example.util.MulberryStorageManager.loadDownloadedExternal(applicationContext)
                 val extMatch = extIndex.books.firstOrNull {
-                    it.localPath == bookPath || (bookSlug.isNotBlank() && it.id == bookSlug) || (bookTitle.isNotBlank() && it.title.equals(bookTitle, ignoreCase = true))
+                    it.localPath == bookPath ||
+                        (bookSlug.isNotBlank() && it.id == bookSlug) ||
+                        (bookTitle.isNotBlank() && it.title.equals(bookTitle, ignoreCase = true))
                 }
 
-                // 5. Instantly mark reader ready so page 1 renders without delay!
+                if (bookTitle.isEmpty()) {
+                    bookTitle = dbBookEntity?.title ?: extMatch?.title ?: File(bookPath).nameWithoutExtension.toCleanBookTitle()
+                }
+                resolvedSubject = dbBookEntity?.subject?.takeIf { it.isNotBlank() } ?: extMatch?.subject ?: "Medical"
+                bookSlug = com.example.util.MulberryStorageManager.resolveCanonicalSlug(
+                    slug = bookSlug.ifEmpty { dbBookEntity?.slug ?: extMatch?.id ?: "" },
+                    title = bookTitle,
+                    filePath = bookPath,
+                    bookId = bookId
+                )
+
+                // Restore last read page directly from /sdcard/Mulberry/reading_history.json first
+                var restoredPageOneBased = 1
+                if (sessionStartPage <= 0) {
+                    val historyState = com.example.util.MulberryStorageManager.getBookReadingState(
+                        context = applicationContext,
+                        bookSlug = bookSlug,
+                        bookTitle = bookTitle
+                    )
+                    restoredPageOneBased = when {
+                        historyState != null && historyState.lastReadPage > 0 -> historyState.lastReadPage
+                        dbBookEntity != null && dbBookEntity.lastReadPage > 0 -> dbBookEntity.lastReadPage
+                        else -> 1
+                    }.coerceIn(1, detectedPageCount)
+                } else {
+                    restoredPageOneBased = sessionStartPage.coerceIn(1, detectedPageCount)
+                }
+
+                // 5. Instantly mark reader ready so target page renders without delay!
                 withContext(Dispatchers.Main) {
                     if (extMatch != null) {
                         isExternalPdfState.value = true
                         isAlreadyInDeskState.value = true
-                        if (bookSlug.isEmpty()) bookSlug = extMatch.id
                     }
                     totalPagesState.intValue = detectedPageCount
-                    readerLoadState.value = ReaderLoadState.Ready
+                    val zeroIdx = (restoredPageOneBased - 1).coerceIn(0, detectedPageCount - 1)
+                    currentSinglePage.intValue = zeroIdx
+                    singlePageTargetJump.intValue = zeroIdx
                     sessionStartTimeMs = System.currentTimeMillis()
-                    initialOpenedPage = currentSinglePage.intValue + 1
-                    visitedPages.add(initialOpenedPage)
+                    initialOpenedPage = restoredPageOneBased
+                    maxPageReached = maxOf(maxPageReached, restoredPageOneBased)
+                    visitedPages.add(restoredPageOneBased)
+                    readerLoadState.value = ReaderLoadState.Ready
+
                     MulberryAnalytics.logBookOpened(
-                        bookId = if (bookId != -1) bookId.toString() else (bookTitle.ifEmpty { "unknown_book" }),
+                        bookId = bookSlug,
                         bookTitle = bookTitle.ifEmpty { "Medical Textbook" },
-                        subject = "Medical",
-                        page = currentSinglePage.intValue + 1
+                        subject = resolvedSubject.ifEmpty { "Medical" },
+                        page = restoredPageOneBased
                     )
                     setupComposeTopBar()
+                    scheduleDebouncedProgressSave()
                 }
 
                 // 6. Asynchronously extract Table of Contents in background without blocking reader view
@@ -578,7 +631,8 @@ class ReaderActivity : AppCompatActivity() {
                                 thumbnailManager = tManager,
                                 searchManager = sManager,
                                 onBackClick = {
-                                    saveReadingProgress()
+                                    foldActiveResumeTime()
+                                    saveReadingProgress(isFinalFlush = true)
                                     finish()
                                 },
                                 onJumpToPage = { targetPageIdx ->
@@ -786,6 +840,7 @@ class ReaderActivity : AppCompatActivity() {
                                     val pageNum = pageIndex + 1
                                     visitedPages.add(pageNum)
                                     maxPageReached = maxOf(maxPageReached, pageNum)
+                                    scheduleDebouncedProgressSave()
                                 },
                                 onSpreadPagesVisited = { leftIdx, rightIdx ->
                                     val leftPageNum = leftIdx + 1
@@ -796,6 +851,7 @@ class ReaderActivity : AppCompatActivity() {
                                         visitedPages.add(rightPageNum)
                                         maxPageReached = maxOf(maxPageReached, rightPageNum)
                                     }
+                                    scheduleDebouncedProgressSave()
                                 },
                                 themeMode = activeTheme,
                                 onToggleControls = { visible ->
@@ -859,6 +915,7 @@ class ReaderActivity : AppCompatActivity() {
                                         showAddToDeskSheetState.value = false
                                         showAddToDeskBannerState.value = false
                                         isAlreadyInDeskState.value = true
+                                        scheduleDebouncedProgressSave()
                                         Toast.makeText(this@ReaderActivity, "Added '$title' to Desk!", Toast.LENGTH_SHORT).show()
                                     }
                                 )
@@ -887,6 +944,9 @@ class ReaderActivity : AppCompatActivity() {
         val safeIndex = targetPageIdx.coerceIn(0, (totalPagesState.intValue - 1).coerceAtLeast(0))
         currentSinglePage.intValue = safeIndex
         singlePageTargetJump.intValue = safeIndex
+        visitedPages.add(safeIndex + 1)
+        maxPageReached = maxOf(maxPageReached, safeIndex + 1)
+        scheduleDebouncedProgressSave()
     }
 
     private suspend fun extractPdfMetadataAndTocSafely() {
@@ -1050,95 +1110,110 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveReadingProgress() {
+    private fun scheduleDebouncedProgressSave() {
+        if (readerLoadState.value !is ReaderLoadState.Ready) return
+        debouncedSaveJob?.cancel()
+        debouncedSaveJob = lifecycleScope.launch {
+            kotlinx.coroutines.delay(650L)
+            foldActiveResumeTime()
+            saveReadingProgress(isFinalFlush = false)
+        }
+    }
+
+    private fun saveReadingProgress(isFinalFlush: Boolean = false) {
+        if (readerLoadState.value !is ReaderLoadState.Ready && sessionStartTimeMs <= 0L) return
+        if (isFinalFlush) {
+            debouncedSaveJob?.cancel()
+        }
+
         val totalPages = totalPagesState.intValue.coerceAtLeast(1)
         val currentPage = (currentSinglePage.intValue + 1).coerceIn(1, totalPages)
-        val progressPercent = ((currentPage.toFloat() / totalPages.toFloat()) * 100f).coerceIn(0f, 100f)
+        val visitedSnapshot = visitedPages.toSet()
+        val actualVisited = visitedSnapshot.size.coerceAtLeast(1)
+        val activeSecondsSnapshot = accumulatedActiveSeconds.coerceAtLeast(0L)
 
-        lifecycleScope.launch(Dispatchers.IO) {
+        // Avoid redundant duplicate flushes (e.g. handleOnBackPressed immediately followed by onPause)
+        if (
+            currentPage == lastFlushedPage &&
+            activeSecondsSnapshot == lastFlushedSeconds &&
+            actualVisited == lastFlushedVisitedCount &&
+            !isFinalFlush
+        ) {
+            return
+        }
+        if (
+            isFinalFlush &&
+            currentPage == lastFlushedPage &&
+            activeSecondsSnapshot == lastFlushedSeconds &&
+            actualVisited == lastFlushedVisitedCount
+        ) {
+            return
+        }
+
+        val deltaSeconds = if (lastFlushedSeconds >= 0L) {
+            (activeSecondsSnapshot - lastFlushedSeconds).coerceAtLeast(0L)
+        } else {
+            activeSecondsSnapshot
+        }
+
+        lastFlushedPage = currentPage
+        lastFlushedSeconds = activeSecondsSnapshot
+        lastFlushedVisitedCount = actualVisited
+
+        val appCtx = applicationContext
+        val canonicalSlug = com.example.util.MulberryStorageManager.resolveCanonicalSlug(
+            slug = bookSlug,
+            title = bookTitle,
+            filePath = bookPath,
+            bookId = bookId
+        )
+        bookSlug = canonicalSlug
+
+        com.example.util.MulberryStorageManager.flushReadingProgressAsync(
+            context = appCtx,
+            bookSlug = canonicalSlug,
+            bookTitle = bookTitle.ifEmpty { "Medical Textbook" },
+            subject = resolvedSubject,
+            bookId = bookId,
+            bookPath = bookPath,
+            lastReadPage = currentPage,
+            totalPages = totalPages,
+            deltaDurationSeconds = deltaSeconds,
+            startPage = initialOpenedPage.coerceIn(1, totalPages),
+            endPage = currentPage,
+            pagesVisitedCount = actualVisited,
+            sessionId = sessionId,
+            sessionLogId = sessionLogId,
+            sessionStartedAtMillis = if (sessionStartTimeMs > 0L) sessionStartTimeMs else System.currentTimeMillis()
+        )
+
+        // Handle study session progress and weekly progress tracking on non-cancellable scope
+        val currentSessionId = sessionId
+        val activeMinutes = (activeSecondsSnapshot / 60).toInt().coerceAtLeast(1)
+        val startPg = sessionStartPage
+        val endPg = sessionEndPage
+
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val db = MulberryDatabase.getInstance(applicationContext)
-                val bookDao = db.bookDao()
-                val now = System.currentTimeMillis()
-
-                if (bookPath.isNotBlank()) {
-                    bookDao.updateProgress(
-                        bookPath = bookPath,
-                        lastPage = currentPage,
-                        totalPages = totalPages,
-                        progressPercent = progressPercent,
-                        lastReadTimestamp = now
-                    )
-                }
-
-                if (bookId != -1) {
-                    bookDao.updateReadingProgress(
-                        id = bookId,
-                        page = currentPage,
-                        percent = progressPercent.toInt(),
-                        timestamp = now
-                    )
-                }
-
-                val effectiveSlug = bookSlug.ifEmpty {
-                    val b = if (bookId != -1) bookDao.getBookById(bookId) else bookDao.getAllBooksSync().find { it.uriString == bookPath || it.binFilePath == bookPath }
-                    b?.slug ?: ""
-                }
-
-                if (effectiveSlug.isNotBlank()) {
-                    bookDao.updateReadingProgressBySlug(
-                        slug = effectiveSlug,
-                        page = currentPage,
-                        percent = progressPercent.toInt(),
-                        timestamp = now
-                    )
-                }
-
-                // Record truthful telemetry to /sdcard/Mulberry/reading_history.json
-                val resolvedBook = if (effectiveSlug.isNotBlank()) bookDao.getBookBySlug(effectiveSlug) else null
-                val resolvedTitle = bookTitle.ifEmpty { resolvedBook?.title ?: "Book" }
-                val resolvedSubject = resolvedBook?.subject ?: ""
-                val actualVisited = visitedPages.size.coerceAtLeast(1)
-
-                if (effectiveSlug.isNotBlank()) {
-                    com.example.util.MulberryStorageManager.recordReadingActivity(
-                        context = applicationContext,
-                        bookSlug = effectiveSlug,
-                        bookTitle = resolvedTitle,
-                        subject = resolvedSubject,
-                        lastReadPage = currentPage,
-                        totalPages = totalPages,
-                        durationSeconds = accumulatedActiveSeconds,
-                        startPage = initialOpenedPage,
-                        endPage = currentPage,
-                        pagesVisitedCount = actualVisited,
-                        sessionId = sessionId
-                    )
-                }
-
-                // Handle study session progress and weekly progress tracking
-                val currentSessionId = sessionId
-                val activeMinutes = (accumulatedActiveSeconds / 60).toInt().coerceAtLeast(1)
-
                 val scheduledPagesCount: Int
                 val outsidePagesCount: Int
 
-                if (!currentSessionId.isNullOrBlank() && sessionStartPage > 0 && sessionEndPage >= sessionStartPage) {
-                    val scheduledRange = sessionStartPage..sessionEndPage
-                    val scheduledVisited = visitedPages.filter { it in scheduledRange }.toSet()
+                if (!currentSessionId.isNullOrBlank() && startPg > 0 && endPg >= startPg) {
+                    val scheduledRange = startPg..endPg
+                    val scheduledVisited = visitedSnapshot.filter { it in scheduledRange }.toSet()
                     scheduledPagesCount = scheduledVisited.size
-                    outsidePagesCount = visitedPages.count { it !in scheduledRange }
-                    val isAllScheduledPagesVisited = scheduledRange.all { it in visitedPages }
+                    outsidePagesCount = visitedSnapshot.count { it !in scheduledRange }
+                    val isAllScheduledPagesVisited = scheduledRange.all { it in visitedSnapshot }
 
                     if (isAllScheduledPagesVisited) {
-                        com.example.data.schedule.ScheduleRepository.getInstance(applicationContext)
+                        com.example.data.schedule.ScheduleRepository.getInstance(appCtx)
                             .markCompleted(
                                 sessionId = currentSessionId,
                                 actualReadPages = scheduledPagesCount,
                                 actualDurationMinutes = activeMinutes
                             )
                     } else {
-                        com.example.data.schedule.ScheduleRepository.getInstance(applicationContext)
+                        com.example.data.schedule.ScheduleRepository.getInstance(appCtx)
                             .updateIncrementalSessionProgress(
                                 sessionId = currentSessionId,
                                 actualReadPages = scheduledPagesCount,
@@ -1147,13 +1222,12 @@ class ReaderActivity : AppCompatActivity() {
                     }
                 } else {
                     scheduledPagesCount = 0
-                    outsidePagesCount = visitedPages.size
+                    outsidePagesCount = visitedSnapshot.size
                 }
 
-                // Credit any pages read outside the scheduled session (or non-session free reading) to weekly progress
                 val incrementalOutside = (outsidePagesCount - recordedExtraPagesCount).coerceAtLeast(0)
                 if (incrementalOutside > 0) {
-                    com.example.data.schedule.ScheduleRepository.getInstance(applicationContext)
+                    com.example.data.schedule.ScheduleRepository.getInstance(appCtx)
                         .recordExtraPagesRead(incrementalOutside)
                     recordedExtraPagesCount = outsidePagesCount
                 }
@@ -1169,7 +1243,7 @@ class ReaderActivity : AppCompatActivity() {
             accumulatedActiveSeconds += activeSeconds
             resumeTimestamp = 0L
         }
-        saveReadingProgress()
+        saveReadingProgress(isFinalFlush = true)
         super.onPause()
     }
 
@@ -1179,13 +1253,14 @@ class ReaderActivity : AppCompatActivity() {
         val durationSeconds = ((System.currentTimeMillis() - sessionStartTimeMs) / 1000).coerceAtLeast(0)
         val pagesRead = visitedPages.size.coerceAtLeast(1)
         MulberryAnalytics.logBookSessionCompleted(
-            bookId = if (bookId != -1) bookId.toString() else (bookTitle.ifEmpty { "unknown_book" }),
+            bookId = bookSlug.ifEmpty { if (bookId != -1) bookId.toString() else (bookTitle.ifEmpty { "unknown_book" }) },
             durationSeconds = durationSeconds,
             pagesRead = pagesRead
         )
     }
 
     override fun onDestroy() {
+        debouncedSaveJob?.cancel()
         logReadingSessionIfNeeded()
         prepareJob?.cancel()
         thumbnailManager?.clearMemory()
@@ -1197,7 +1272,8 @@ class ReaderActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        saveReadingProgress()
+        foldActiveResumeTime()
+        saveReadingProgress(isFinalFlush = true)
         super.onBackPressed()
     }
 

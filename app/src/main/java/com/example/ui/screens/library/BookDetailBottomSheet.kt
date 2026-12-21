@@ -60,29 +60,17 @@ fun BookDetailBottomSheet(
     val colors = LocalMulberryColors.current
     val context = LocalContext.current
 
-    ModalBottomSheet(
+    com.example.ui.components.LiquidGlassModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.surface,
-        dragHandle = null
+        sheetState = sheetState
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp)
+                .padding(horizontal = 24.dp, vertical = 12.dp)
                 .navigationBarsPadding()
         ) {
-            // Drag handle pill
-            Box(
-                modifier = Modifier
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(colors.borderSubtle)
-                    .align(Alignment.CenterHorizontally)
-            )
-
-            Spacer(modifier = Modifier.height(18.dp))
 
             // Cover + Main Meta Row
             Row(
@@ -248,13 +236,14 @@ fun BookDetailBottomSheet(
 
                 // Google Drive Fallback
                 if (book.driveFallbackUrl.isNotBlank()) {
-                    OutlinedButton(
+                    com.example.ui.components.LiquidGlassOutlinedButton(
                         onClick = {
                             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(book.driveFallbackUrl))
                             context.startActivity(intent)
                         },
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        contentColor = colors.textSecondary,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text("Drive", fontSize = 12.sp, color = colors.textSecondary)
                     }
@@ -262,13 +251,14 @@ fun BookDetailBottomSheet(
 
                 // Telegram Deep Link
                 if (book.telegramDeepLink.isNotBlank()) {
-                    OutlinedButton(
+                    com.example.ui.components.LiquidGlassOutlinedButton(
                         onClick = {
                             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(book.telegramDeepLink))
                             context.startActivity(intent)
                         },
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        contentColor = colors.textSecondary,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text("Telegram", fontSize = 12.sp, color = colors.textSecondary)
                     }
@@ -308,13 +298,12 @@ fun BookDetailBottomSheet(
                     )
                 }
             } else if (book.isDownloaded) {
-                Button(
+                com.example.ui.components.LiquidGlassButton(
                     onClick = {
                         onDismiss()
                         onOpenInReader(book)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
@@ -334,10 +323,9 @@ fun BookDetailBottomSheet(
                     )
                 }
             } else {
-                Button(
+                com.example.ui.components.LiquidGlassButton(
                     onClick = { onDownload(book) },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
