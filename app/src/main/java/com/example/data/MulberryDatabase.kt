@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.dao.AgendaTaskDao
 import com.example.data.dao.AnnotationDao
 import com.example.data.dao.BookDao
@@ -26,7 +28,7 @@ import com.example.data.model.VaultEntity
         ExamEntity::class,
         AnnotationEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class MulberryDatabase : RoomDatabase() {
@@ -41,13 +43,22 @@ abstract class MulberryDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: MulberryDatabase? = null
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN previewUrlsCsv TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): MulberryDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     MulberryDatabase::class.java,
                     "mulberry_database.db"
-                ).fallbackToDestructiveMigration().build()
+                )
+                    .addMigrations(MIGRATION_2_3)
+                    .fallbackToDestructiveMigration()
+                    .build()
                 INSTANCE = instance
                 instance
             }

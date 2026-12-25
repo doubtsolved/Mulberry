@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.data.dao.BookDao
 import com.example.data.model.BookEntity
+import com.example.data.model.encodePreviewUrls
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -130,7 +131,8 @@ class CatalogSyncEngine(
                     downloadUrl = githubMirror,
                     driveFallbackUrl = driveMirror,
                     telegramDeepLink = telegramDeepLink,
-                    uploader = remote.uploader
+                    uploader = remote.uploader,
+                    previewUrlsCsv = encodePreviewUrls(remote.previewUrls)
                 )
                 toUpdate.add(updated)
             } else {
@@ -156,6 +158,7 @@ class CatalogSyncEngine(
                     driveFallbackUrl = driveMirror,
                     telegramDeepLink = telegramDeepLink,
                     uploader = remote.uploader,
+                    previewUrlsCsv = encodePreviewUrls(remote.previewUrls),
                     isDownloaded = false,
                     binFilePath = ""
                 )

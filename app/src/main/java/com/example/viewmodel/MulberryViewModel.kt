@@ -186,7 +186,20 @@ class MulberryViewModel(application: Application) : AndroidViewModel(application
 
             MulberryTab.entries.forEach { entry ->
                 if (loaded.none { it.tab == entry }) {
-                    loaded.add(NavTabConfig(entry, isVisible = true))
+                    val newConfig = NavTabConfig(entry, isVisible = true)
+                    if (entry == MulberryTab.EXPLORE) {
+                        val settingsIndex = loaded.indexOfFirst { it.tab == MulberryTab.SETTINGS }
+                        val libraryIndex = loaded.indexOfFirst { it.tab == MulberryTab.LIBRARY }
+                        val insertIndex = when {
+                            libraryIndex >= 0 && settingsIndex > libraryIndex -> settingsIndex
+                            libraryIndex >= 0 -> libraryIndex + 1
+                            settingsIndex >= 0 -> settingsIndex
+                            else -> loaded.size
+                        }
+                        loaded.add(insertIndex, newConfig)
+                    } else {
+                        loaded.add(newConfig)
+                    }
                 }
             }
             val sanitized = loaded.map { if (it.tab == MulberryTab.LIBRARY) it.copy(isVisible = true) else it }

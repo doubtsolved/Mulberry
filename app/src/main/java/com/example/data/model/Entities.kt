@@ -42,6 +42,7 @@ data class BookEntity(
     val driveFallbackUrl: String = "",
     val telegramDeepLink: String = "",
     val uploader: String = "",
+    val previewUrlsCsv: String = "",
     val isDownloaded: Boolean = false,
     val binFilePath: String = ""
 )
@@ -51,6 +52,23 @@ val BookEntity.fileSize: Long get() = if (fileSizeBytes > 0) fileSizeBytes else 
 val BookEntity.rawFileName: String get() = fileName.ifEmpty { "$slug.bin" }
 val BookEntity.lastPage: Int get() = lastReadPage
 val BookEntity.totalPages: Int get() = pageCount
+val BookEntity.previewUrls: List<String>
+    get() = decodePreviewUrls(previewUrlsCsv)
+
+fun encodePreviewUrls(urls: List<String>?): String =
+    urls.orEmpty()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .joinToString("\n")
+
+fun decodePreviewUrls(encoded: String?): List<String> =
+    encoded.orEmpty()
+        .lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .toList()
 
 @Entity(tableName = "snips")
 data class SnipEntity(

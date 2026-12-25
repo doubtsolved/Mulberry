@@ -145,8 +145,8 @@ fun MulberryNavigationRail(
         Box(
             modifier = Modifier
                 .width(72.dp)
-                .heightIn(min = 248.dp, max = 324.dp)
-                .fillMaxHeight(0.76f)
+                .heightIn(min = 312.dp, max = 384.dp)
+                .fillMaxHeight(0.82f)
                 .liquidGlass(
                     preset = LiquidGlassPreset.DOCK,
                     shape = CircleShape,
@@ -229,6 +229,14 @@ fun MulberryNavigationRail(
                                     MulberryTab.DESK -> {
                                         Icon(
                                             imageVector = if (isSelected) FluentIcons.CalendarLtr24Filled else FluentIcons.CalendarLtr24Regular,
+                                            contentDescription = tab.title,
+                                            tint = if (isSelected) colors.primary else colors.textSecondary.copy(alpha = 0.70f),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    MulberryTab.EXPLORE -> {
+                                        Icon(
+                                            imageVector = if (isSelected) FluentIcons.CompassNorthwest24Filled else FluentIcons.CompassNorthwest24Regular,
                                             contentDescription = tab.title,
                                             tint = if (isSelected) colors.primary else colors.textSecondary.copy(alpha = 0.70f),
                                             modifier = Modifier.size(22.dp)

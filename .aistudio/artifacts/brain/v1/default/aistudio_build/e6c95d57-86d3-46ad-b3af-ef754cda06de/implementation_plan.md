@@ -1,85 +1,99 @@
-# Universal Liquid Glass Theme for Modal Sheets & Sheet Buttons
+# Fix Book Preview Images Sync & Sheet Visibility
 
-Every modal bottom sheet in Mulberry will get an enhanced, unmistakably translucent frosted Liquid Glass container (with subtle luminous internal depth so nested refraction stays vivid across all devices and themes), and every primary, secondary, outlined, and destructive button inside every modal sheet will be converted universally to tactile Liquid Glass buttons.
+Resolve why the horizontal book preview strip does not appear in the modal sheet by fixing catalog cache staleness, hardening local database migration and reconciliation, triggering an automatic refresh when a book has no stored previews yet, and tightening the preview strip layout and scroll handling so multiple thumbnails are immediately visible below the tags.
 
 ## User Review & Critical Decisions
 
-> [!NOTE]
-> **Continuing with your previously confirmed preference:** translucent frosted glass with crisp legibility across all 6 Mulberry themes, Microsoft Fluent icons everywhere (no emojis), and zero new or duplicate dependencies.
+> [!IMPORTANT]
+> Your previous design choices remain unchanged (horizontal strip below tags, full-screen pinch-to-zoom gallery, and `http://doubtsolved.eu.org/book/?id=` share link). Live verification confirmed all 120 catalog books already contain 4–5 valid HTTPS preview `.webp` URLs, so the fix targets the app's sync, migration, and strip layout pipeline directly.
+
+- **Confirmed Root Causes Found**:
+  - **Stale Edge Cache & Overwrite Risk**: The primary CDN serves `catalog.json` with a 12-hour edge cache and 7-day client cache; if a stale edge response arrives without `previewUrls`, the sync engine neither checks the GitHub origin fallback nor protects existing stored preview URLs from being overwritten with empty text.
+  - **Schema Default Alignment**: Existing upgraded databases default `previewUrlsCsv` to empty text, while the entity definition omitted the matching default annotation—and offline seed data contained no preview URLs.
+  - **No On-Open Retry or Loading State**: Opening a book before a fresh sync finishes silently hides the strip instead of triggering a quick catalog refresh or displaying a subtle loading row.
+  - **Scroll & Above-the-Fold Tightness**: The strip's press wrapper inside the horizontal list can interfere with smooth scrolling, and taller thumbnails (`98 × 132 dp`) push the strip closer to the bottom edge on compact phones.
 
 ## 1. Overview & Core Concept
 
-- **What It Does**:
-  1. Upgrades the shared modal sheet surface so the glass sheen, specular rim highlight, and translucent depth read clearly across all 6 themes (Olded, Paper, Midnight, Forest, Espresso, Dusk) on both Android 12+ (with OS blur-behind) and older devices.
-  2. Adds flexible Liquid Glass primary, secondary/outlined, and danger button slots to the design system and converts **every** modal sheet button (~35 buttons across all 13 sheet files) to real Liquid Glass refraction + spring-loaded tactile press + haptics.
-  3. Brings interactive modal sheet option cards, preset chips, and prof-selector rows into the same unified Liquid Glass surface vocabulary.
-- **Target Audience / Persona**: Mulberry students interacting with profile, library, book detail, desk planning, settings, reader, update, and tab-customization sheets.
-- **Key Value**: Complete, unmistakable visual and tactile consistency between Mulberry's main screens, floating docks, modal sheets, and every button inside them.
+- **What It Fixes**: Guarantees that opening any catalog book's modal sheet reliably fetches, stores, and displays its `previewUrls` thumbnails right below the tag row—even immediately after an app update or when a CDN edge node lags behind GitHub.
+- **Target Audience / Persona**: Students browsing Mulberry Shelf on phones or tablets who want immediate visual previews before downloading.
+- **Key Value**: Eliminates silent empty states and ensures the preview strip looks crisp, stays smoothly scrollable, and always opens the full-screen pinch-to-zoom viewer.
 
 ## 2. User Experience & Visual Design
 
 - **Key User Flows**:
-  - Opening any modal sheet reveals a rounded frosted glass sheet with a luminous top-edge sheen, refined translucent rim border, subtle ambient inner tint gradient, and sleek glass drag handle.
-  - Every action button inside the sheet (**Save**, **Edit Profile**, **Verify Code**, **Download to Shelf**, **Read Textbook**, **Update Now**, **Later**, **Cancel**, **Close**, **Delete**, **Apply**, **Reset**, etc.) renders as a real Liquid Glass button with vibrant lens refraction, edge highlight, soft elevation shadow, and bouncy spring press with haptics.
-  - Disabled buttons stay clearly dimmed with reduced tint and no press bounce while preserving their glass silhouette.
-  - Destructive buttons (such as delete/unbind confirmations) retain a clear translucent danger tint inside the same glass optical pipeline.
+  - **Fresh Sync or App Upgrade**: App opens a book modal sheet → if `previewUrls` are already stored, the `"Preview Pages"` strip renders immediately below tags showing 3+ compact portrait thumbnails with a peek of the next page.
+  - **Migrated / Stale Book Opened**: If a book temporarily has no stored preview URLs while a sync runs (or when an automatic retry kicks off on sheet open), a sleek tonal skeleton row briefly appears below tags and crossfades straight into the real thumbnails as soon as catalog data arrives.
+  - **Offline / No Previews Available**: If sync finishes and a book genuinely has no preview URLs, the section collapses cleanly with zero blank gap.
+  - **Horizontal Swipe & Full-Screen Zoom**: Swiping left/right across the strip scrolls smoothly without gesture conflict; tapping any thumbnail opens the full-screen swipeable pinch-to-zoom gallery on that exact page.
 - **Visual Identity & Theme**:
-  - *Sheet Glass*: Multi-layered translucent tint calibrated for crisp readability in both dark and light themes (`Olded`, `Paper`, `Midnight`, `Forest`, `Espresso`, `Dusk`), plus hardware blur-behind on Android 12+ and subtle ambient glass glow underneath nested controls so `Kyant0/AndroidLiquidGlass` refraction is visibly rich even when system cross-window blur is unavailable.
-  - *Buttons*:
-    - Primary actions → translucent primary-tinted glass (`PRIMARY` preset) with specular rim and soft accent shadow.
-    - Secondary / Cancel / Close / Outlined actions → frosted tinted glass (`SECONDARY` preset) with crisp hairline rim highlight.
-    - Destructive actions → translucent danger-tinted glass (`PRIMARY` preset with danger tint override).
-    - Compact preset chips & sheet option tiles → `CHIP` / `CARD` glass presets with spring press.
-  - *Special Sheet Preservation*: The **Update** sheet keeps its animated glowing top border layered seamlessly over the upgraded glass sheet.
-- **Interactive Feedback & Motion**: Bouncy tactile spring compression (`0.94f`) and dual-stage haptic feedback on every sheet button, preserving all existing loading spinners, `testTag` identifiers, and 48dp minimum touch targets.
+  - Preserves Mulberry's Liquid Glass aesthetic, semantic theme colors, bundled Poppins/Inter typography, and **Microsoft Fluent icons exclusively** (zero emojis).
+  - Compact `3:4` portrait thumbnails: `88 × 118 dp` on phones (fitting cleanly above the bottom action bar with a clear horizontal scroll peek) and `104 × 138 dp` on wide tablets/landscape.
+  - Subtle specular rim, frosted page-number pill, tonal loading placeholder, and clean error fallback tile remain intact.
+- **Interactive Feedback & Motion**:
+  - Uses standard ripple + clean clickable handling inside the horizontal `LazyRow` so touch scrolling and tapping never fight each other.
+  - Smooth animated fade/collapse transition between loading skeleton, populated thumbnails, and empty state.
 
 ## 3. Key Product Decisions & Trade-Offs
 
-- **Decision 1: Flexible slot-based Liquid Glass button primitives**
-  - *Chosen Approach*: Add slot-based Liquid Glass button composables (`content: @Composable RowScope.() -> Unit`) alongside existing icon+label helpers so every sheet button—including spinners, dynamic text, and custom icons—upgrades cleanly without rewriting business logic or dropping accessibility tags.
-  - *Why*: Covers all ~35 buttons universally while keeping code compact, consistent, and low-risk.
-  - *Alternatives Considered*: Keeping plain Material `Button`/`OutlinedButton` and only changing colors — rejected because it loses real backdrop blur, lens refraction, specular rim highlights, and tactile Liquid Glass press physics.
-- **Decision 2: Luminous ambient backing inside the shared sheet layer**
-  - *Chosen Approach*: Paint a subtle theme-matched ambient gradient and top specular sheen inside the shared sheet's captured backdrop layer before composing child controls.
-  - *Why*: Nested Liquid Glass buttons and cards sample this layer via `drawBackdrop`; giving it gentle tonal variation ensures real refraction and glass edge depth remain visible even on emulators/devices that disable cross-window blur.
-- **Decision 3: Preserve existing sheet behavior & keyboard fixes**
-  - *Chosen Approach*: Keep all sheet states, `testTag`s, navigation flows, the **Your Profile** IME/scroll fix, and the stabilized **Download** cancel button intact.
+- **Origin-Aware Fallback & Non-Destructive Merge**:
+  - *Chosen Approach*: When syncing `catalog.json`, if the CDN payload has zero books containing `previewUrls` (or fails), immediately fetch the raw GitHub origin (5-minute cache). During reconciliation, preserve any existing non-empty `previewUrlsCsv` when an incoming record has empty preview data, and also match catalog items accurately by slug or title.
+  - *Why*: Eliminates stale regional CDN edge nodes wiping out or hiding preview images while keeping jsDelivr fast whenever it is fresh.
+- **Strict Room Schema Default Match**:
+  - *Chosen Approach*: Annotate `previewUrlsCsv` with the exact empty-string default matching `MIGRATION_2_3` so Room validation passes identically on both fresh installs and upgraded devices.
+  - *Why*: Guarantees zero destructive resets and protects users' downloaded books and reading progress.
+- **Automatic On-Open Sync + Subtle Loading Strip**:
+  - *Chosen Approach*: When the modal sheet opens for a book whose `previewUrls` are empty and no sync is active, trigger a background refresh once and display a compact loading placeholder row only while syncing.
+  - *Why*: Upgraded users immediately see previews populate without needing to close the sheet or manually pull to refresh.
+- **Reliable Horizontal Strip Layout & Gesture Handling**:
+  - *Chosen Approach*: Switch the thumbnail strip to a standard left-aligned scrollable layout with crisp edge padding (cleanly centered only when there are 1–2 items on wide/compact layouts that fit without overflow) and replace custom press interception inside the `LazyRow` with standard clickable touch feedback.
+  - *Why*: Guarantees thumbnails are never clipped, scrolling is silky-smooth, and more pages fit visibly above the fold on standard phone screens.
 
 ## 4. Technical Architecture & Data Strategy *(Technical Reference)*
 
-- **Architecture & Component Diagram**:
+### Architecture & Component Diagram
 
 ```text
-┌──────────────────────────────────────────────────────────┐
-│  Liquid Glass Design System Layer                        │
-│  ┌────────────────────────────────────────────────────┐  │
-│  │  LiquidGlassModalBottomSheet (upgraded optics)     │  │
-│  │  • Translucent frosted tint + ambient inner sheen  │  │
-│  │  • API 31+ cross-window hardware blur-behind       │  │
-│  │  • Specular rim border + LiquidGlassDragHandle     │  │
-│  │  • Scoped LayerBackdrop for nested refraction      │  │
-│  └────────────────────────┬───────────────────────────┘  │
-│                           │ contains                     │
-│  ┌────────────────────────▼───────────────────────────┐  │
-│  │  Universal Liquid Glass Button Primitives          │  │
-│  │  • LiquidGlassPrimaryButton (slot + label/icon)    │  │
-│  │  • LiquidGlassSecondaryButton (slot + label/icon)  │  │
-│  │  • Danger tint support + enabled/disabled state    │  │
-│  │  • Spring press + haptics + 48dp touch target      │  │
-│  └────────────────────────┬───────────────────────────┘  │
-└───────────────────────────┼──────────────────────────────┘
-                            ▼
-  Applied universally across ALL 13 modal sheet files:
-  • User Profile & Prof Picker       • Library & Book Details
-  • Schedule Session & Reminder      • Weekly Goal & Add to Desk
-  • Desk Shelf Actions               • Settings Sheets
-  • Reader TOC, More, Eye Relax,     • Customize Tabs, Update,
-    & Thumbnails                       & Shared Book Actions
+┌────────────────────────────────────────────────────────────────────┐
+│                    Catalog Sync (Freshness-Guarded)                │
+│  1. Fetch jsDelivr CDN catalog.json                                │
+│  2. If missing OR zero books have previewUrls ──► Fetch raw GitHub │
+│  3. Choose newer / preview-populated catalog payload               │
+│  4. Log sync summary (source, total books, books with previews)    │
+└────────────────────────────────┬───────────────────────────────────┘
+                                 │
+                                 ▼
+┌────────────────────────────────────────────────────────────────────┐
+│               Database Reconciliation & Schema Safety              │
+│  • Non-destructive Room upgrade with matching default annotations  │
+│  • Preserve existing non-empty previewUrlsCsv if incoming is blank │
+│  • Keep offline downloaded-book metadata JSON in sync              │
+└────────────────────────────────┬───────────────────────────────────┘
+                                 │ reactive BookEntity flow
+                                 ▼
+┌────────────────────────────────────────────────────────────────────┐
+│                 Active Book Modal Sheet (Responsive)               │
+│  • On open: if previewUrls empty & not syncing, trigger refresh    │
+│  • While syncing & empty ──► subtle shimmer placeholder strip      │
+│  • When populated ──► BookPreviewStrip below tags                  │
+│      • Compact 3:4 cards (88×118 dp phone / 104×138 dp wide)       │
+│      • Clean clickable + ripple inside horizontal LazyRow          │
+│      • Tap card ──► Full-screen pinch-to-zoom gallery              │
+│  • Share button continues using http://doubtsolved.eu.org/book/?id=│
+└────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Data Model & State**: Zero data model or ViewModel changes; strictly UI/design-system layer upgrade.
-- **Interactive Component & State Mapping**:
-  - *Every sheet primary button* → `LiquidGlassPrimaryButton` preserving `onClick`, `enabled`, loading indicators, icons, and `testTag`.
-  - *Every sheet secondary/outlined/cancel/close button* → `LiquidGlassSecondaryButton` preserving `onClick`, `enabled`, icons, and `testTag`.
-  - *Every sheet destructive button* → `LiquidGlassPrimaryButton` with translucent danger tint override.
-  - *Sheet option cards & preset pills* → `liquidGlass(CARD/CHIP)` + `liquidGlassPress` across Profile, Prof Selector, Weekly Goal presets, Reminder presets, and Reader sheets.
+### Data Model & State
+- **Database Entity**: Adds matching default-value metadata on `previewUrlsCsv` across both entity definitions so schema validation matches `MIGRATION_2_3` verbatim.
+- **Sync Diagnostics**: Adds concise `Log.d` / `Log.w` logging inside the catalog sync engine showing which endpoint responded, total books parsed, and how many carried valid `previewUrls`.
+- **Modal Sheet State**: Tracks whether an automatic on-open refresh has already been attempted for the currently opened book ID so it never loops repeatedly on genuinely offline or preview-free books.
+
+### Interactive Component & State Mapping
+- **Catalog Sync**: Guards against stale CDN payloads lacking `previewUrls` by falling back to raw GitHub origin, and never overwrites non-empty local `previewUrlsCsv` with blanks.
+- **Sheet Open Effect**: Runs once per opened book ID; if `previewUrls.isEmpty()` and `!isSyncing`, calls `refreshLibrary()`.
+- **Preview Strip**: Renders loading skeleton tiles while `isSyncing && previewUrls.isEmpty()`, renders the scrollable `LazyRow` of `PreviewPageThumbnail` cards as soon as `previewUrls.isNotEmpty()`, and collapses cleanly when neither applies.
+- **Full-Screen Gallery**: Unchanged gesture-safe pinch-to-zoom pager starting at the tapped card index.
+
+### Verification Plan
+- Run a clean build check to confirm Room schema/KSP generation and Compose compilation succeed with zero errors.
+- Confirm the live catalog parser check matches all 120 books (4–5 HTTPS `.webp` URLs each), verify R8 keeps all `previewUrls` fields, and verify the sheet layout fits the hero cover, metadata, tags, preview strip, and download bar harmoniously across phone and wide screens.

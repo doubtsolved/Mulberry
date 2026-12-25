@@ -30,7 +30,14 @@ import kotlin.coroutines.coroutineContext
 
 sealed class DownloadProgressState {
     object Idle : DownloadProgressState()
-    data class Downloading(val bookSlug: String, val progressPercent: Int, val bytesRead: Long, val totalBytes: Long) : DownloadProgressState()
+    data class Downloading(
+        val bookSlug: String,
+        val progressPercent: Int,
+        val bytesRead: Long,
+        val totalBytes: Long,
+        val speedBytesPerSec: Long = 0L,
+        val etaSeconds: Int = -1
+    ) : DownloadProgressState()
     data class Completed(val bookSlug: String, val filePath: String) : DownloadProgressState()
     data class Error(val bookSlug: String, val message: String) : DownloadProgressState()
 }
@@ -224,6 +231,7 @@ class BookDownloadManager private constructor(
                         var bytesReadTotal = 0L
                         var read: Int
                         var lastReportTime = 0L
+                        val downloadStartTime = System.currentTimeMillis()
 
                         while (input.read(buffer).also { read = it } != -1) {
                             coroutineContext.ensureActive()
@@ -242,14 +250,27 @@ class BookDownloadManager private constructor(
                                 } else {
                                     50
                                 }
+                                val elapsedMs = (now - downloadStartTime).coerceAtLeast(1L)
+                                val speedBps = if (elapsedMs >= 450L && bytesReadTotal > 0L) {
+                                    ((bytesReadTotal * 1000.0) / elapsedMs).toLong()
+                                } else {
+                                    0L
+                                }
+                                val etaSec = if (speedBps > 0L && contentLength > bytesReadTotal) {
+                                    ((contentLength - bytesReadTotal).toDouble() / speedBps).toInt().coerceAtLeast(1)
+                                } else {
+                                    -1
+                                }
                                 lastReportedProgress = progress
                                 synchronized(stateLock) {
                                     if (isTokenActive(targetSlug, token)) {
                                         _downloadState.value = DownloadProgressState.Downloading(
-                                            targetSlug,
-                                            progress,
-                                            bytesReadTotal,
-                                            contentLength
+                                            bookSlug = targetSlug,
+                                            progressPercent = progress,
+                                            bytesRead = bytesReadTotal,
+                                            totalBytes = contentLength,
+                                            speedBytesPerSec = speedBps,
+                                            etaSeconds = etaSec
                                         )
                                     } else {
                                         throw CancellationException("Download cancelled")
@@ -407,6 +428,12 @@ class BookDownloadManager private constructor(
             binFilePath = "",
             fileSizeBytes = 0L
         )
+        synchronized(stateLock) {
+            val current = _downloadState.value
+            if (current is DownloadProgressState.Completed && current.bookSlug == targetSlug) {
+                _downloadState.value = DownloadProgressState.Idle
+            }
+        }
         true
     }
 

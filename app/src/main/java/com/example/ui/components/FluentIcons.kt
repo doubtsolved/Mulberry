@@ -2927,6 +2927,77 @@ object FluentIcons {
             verticalLineTo(5.5f)
         }
     }.build()
+
+    // Explore Tab: CompassNorthwest24Regular
+    val CompassNorthwest24Regular: ImageVector = ImageVector.Builder(
+        name = "CompassNorthwest24Regular",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.75f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            // Outer ring
+            moveTo(12f, 21f)
+            curveTo(16.97f, 21f, 21f, 16.97f, 21f, 12f)
+            curveTo(21f, 7.03f, 16.97f, 3f, 12f, 3f)
+            curveTo(7.03f, 3f, 3f, 7.03f, 3f, 12f)
+            curveTo(3f, 16.97f, 7.03f, 21f, 12f, 21f)
+            close()
+            // Compass diamond needle pointing northwest
+            moveTo(8.5f, 8.5f)
+            lineTo(13.6f, 10.4f)
+            lineTo(15.5f, 15.5f)
+            lineTo(10.4f, 13.6f)
+            close()
+        }
+    }.build()
+
+    // Explore Tab: CompassNorthwest24Filled
+    val CompassNorthwest24Filled: ImageVector = ImageVector.Builder(
+        name = "CompassNorthwest24Filled",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            // Outer filled disc
+            moveTo(12f, 21f)
+            curveTo(16.97f, 21f, 21f, 16.97f, 21f, 12f)
+            curveTo(21f, 7.03f, 16.97f, 3f, 12f, 3f)
+            curveTo(7.03f, 3f, 3f, 7.03f, 3f, 12f)
+            curveTo(3f, 16.97f, 7.03f, 21f, 12f, 21f)
+            close()
+        }
+        path(
+            fill = SolidColor(Color.White),
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 0.75f,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            // Inner compass diamond cutout pointing northwest
+            moveTo(8.3f, 8.3f)
+            lineTo(13.7f, 10.3f)
+            lineTo(15.7f, 15.7f)
+            lineTo(10.3f, 13.7f)
+            close()
+        }
+        path(fill = SolidColor(Color.Black)) {
+            // Tiny center pivot dot
+            moveTo(12f, 12.9f)
+            curveTo(12.5f, 12.9f, 12.9f, 12.5f, 12.9f, 12f)
+            curveTo(12.9f, 11.5f, 12.5f, 11.1f, 12f, 11.1f)
+            curveTo(11.5f, 11.1f, 11.1f, 11.5f, 11.1f, 12f)
+            curveTo(11.1f, 12.5f, 11.5f, 12.9f, 12f, 12.9f)
+            close()
+        }
+    }.build()
 }
 
 

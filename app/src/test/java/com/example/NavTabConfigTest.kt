@@ -12,10 +12,11 @@ class NavTabConfigTest {
 
     @Test
     fun defaultTabConfigs_containsAllTabsInDefaultOrder() {
-        assertEquals(3, DEFAULT_TAB_CONFIGS.size)
+        assertEquals(4, DEFAULT_TAB_CONFIGS.size)
         assertEquals(MulberryTab.DESK, DEFAULT_TAB_CONFIGS[0].tab)
         assertEquals(MulberryTab.LIBRARY, DEFAULT_TAB_CONFIGS[1].tab)
-        assertEquals(MulberryTab.SETTINGS, DEFAULT_TAB_CONFIGS[2].tab)
+        assertEquals(MulberryTab.EXPLORE, DEFAULT_TAB_CONFIGS[2].tab)
+        assertEquals(MulberryTab.SETTINGS, DEFAULT_TAB_CONFIGS[3].tab)
         assertTrue(DEFAULT_TAB_CONFIGS.all { it.isVisible })
     }
 
@@ -25,10 +26,11 @@ class NavTabConfigTest {
         val moved = original.removeAt(0) // remove DESK
         original.add(moved) // move to end
 
-        assertEquals(3, original.size)
+        assertEquals(4, original.size)
         assertEquals(MulberryTab.LIBRARY, original[0].tab)
-        assertEquals(MulberryTab.SETTINGS, original[1].tab)
-        assertEquals(MulberryTab.DESK, original[2].tab)
+        assertEquals(MulberryTab.EXPLORE, original[1].tab)
+        assertEquals(MulberryTab.SETTINGS, original[2].tab)
+        assertEquals(MulberryTab.DESK, original[3].tab)
     }
 
     @Test

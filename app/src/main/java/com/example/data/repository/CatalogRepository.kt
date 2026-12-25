@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import com.example.data.local.dao.BookDao
 import com.example.data.local.entities.BookEntity
+import com.example.data.model.encodePreviewUrls
 import com.example.data.remote.dto.CatalogResponseDto
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +77,7 @@ class CatalogRepository(
                     driveFallbackUrl = driveMirror,
                     telegramDeepLink = telegramLink,
                     uploader = dto.uploader,
+                    previewUrlsCsv = encodePreviewUrls(dto.previewUrls),
                     isDownloaded = existing?.isDownloaded == true || isDownloadedOnDisk,
                     localBinPath = if (isDownloadedOnDisk) expectedBinFile.absolutePath else existing?.localBinPath,
                     lastReadPage = existing?.lastReadPage ?: 1,

@@ -28,6 +28,7 @@ data class CatalogBook(
     @SerializedName("totalPages") val totalPages: Int = 1,
     @SerializedName("sizeMb") val sizeMb: Double = 0.0,
     @SerializedName("coverUrl") val coverUrl: String = "",
+    @SerializedName("previewUrls") val previewUrls: List<String>? = null,
     @SerializedName("download") val download: CatalogDownload = CatalogDownload(),
     @SerializedName("uploader") val uploader: String = ""
 )

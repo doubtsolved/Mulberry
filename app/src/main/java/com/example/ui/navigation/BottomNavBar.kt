@@ -66,16 +66,18 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Three core tabs for the Mulberry workspace.
+ * Four core tabs for the Mulberry workspace.
  */
 enum class DeskTab(val title: String) {
     DESK("Desk"),
     LIBRARY("Library"),
+    EXPLORE("Explore"),
     SETTINGS("Settings");
 
     fun toMulberryTab(): MulberryTab = when (this) {
         DESK -> MulberryTab.DESK
         LIBRARY -> MulberryTab.LIBRARY
+        EXPLORE -> MulberryTab.EXPLORE
         SETTINGS -> MulberryTab.SETTINGS
     }
 
@@ -83,6 +85,7 @@ enum class DeskTab(val title: String) {
         fun fromMulberryTab(tab: MulberryTab): DeskTab = when (tab) {
             MulberryTab.DESK -> DESK
             MulberryTab.LIBRARY -> LIBRARY
+            MulberryTab.EXPLORE -> EXPLORE
             MulberryTab.SETTINGS -> SETTINGS
         }
     }
@@ -109,6 +112,12 @@ enum class MulberryTab(
         regularIcon = FluentIcons.Book24Regular,
         filledIcon = FluentIcons.Book24Filled
     ),
+    EXPLORE(
+        title = "Explore",
+        testTag = "nav_tab_explore",
+        regularIcon = FluentIcons.CompassNorthwest24Regular,
+        filledIcon = FluentIcons.CompassNorthwest24Filled
+    ),
     SETTINGS(
         title = "Settings",
         testTag = "nav_tab_settings",
@@ -125,6 +134,7 @@ data class NavTabConfig(
 val DEFAULT_TAB_CONFIGS = listOf(
     NavTabConfig(MulberryTab.DESK, isVisible = true),
     NavTabConfig(MulberryTab.LIBRARY, isVisible = true),
+    NavTabConfig(MulberryTab.EXPLORE, isVisible = true),
     NavTabConfig(MulberryTab.SETTINGS, isVisible = true)
 )
 
@@ -257,7 +267,7 @@ fun ElasticGlassBottomBar(
 
                         Box(
                             modifier = Modifier
-                                .weight(if (isSelected) 1.35f else 1f)
+                                .weight(if (isSelected) 1.45f else 1f)
                                 .fillMaxHeight()
                                 .clip(CircleShape)
                                 .onGloballyPositioned { coordinates ->
@@ -281,7 +291,7 @@ fun ElasticGlassBottomBar(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp)
+                                modifier = Modifier.padding(horizontal = 6.dp)
                             ) {
                                 // Tab Icon
                                 when (tab) {
@@ -294,6 +304,14 @@ fun ElasticGlassBottomBar(
                                     DeskTab.DESK -> {
                                         Icon(
                                             imageVector = if (isSelected) FluentIcons.CalendarLtr24Filled else FluentIcons.CalendarLtr24Regular,
+                                            contentDescription = tab.title,
+                                            tint = if (isSelected) colors.primary else colors.textSecondary.copy(alpha = 0.70f),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    DeskTab.EXPLORE -> {
+                                        Icon(
+                                            imageVector = if (isSelected) FluentIcons.CompassNorthwest24Filled else FluentIcons.CompassNorthwest24Regular,
                                             contentDescription = tab.title,
                                             tint = if (isSelected) colors.primary else colors.textSecondary.copy(alpha = 0.70f),
                                             modifier = Modifier.size(22.dp)
@@ -323,14 +341,15 @@ fun ElasticGlassBottomBar(
                                     )
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
                                         Text(
                                             text = tab.title,
                                             fontFamily = PoppinsFamily,
                                             fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp,
+                                            fontSize = 12.sp,
                                             color = colors.primary,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }

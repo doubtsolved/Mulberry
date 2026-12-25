@@ -20,6 +20,7 @@ data class BookEntity(
     val driveFallbackUrl: String,  // Google Drive fallback
     val telegramDeepLink: String,  // Telegram bot link
     val uploader: String = "Mulberry",
+    val previewUrlsCsv: String = "",
 
     // Device offline state
     val isDownloaded: Boolean = false,

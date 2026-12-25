@@ -124,8 +124,10 @@ import com.example.ui.components.MulberryAnnouncementCarousel
 import com.example.ui.components.liquidGlass
 import com.example.ui.components.liquidGlassHeader
 import com.example.ui.components.liquidGlassPress
+import com.example.ui.navigation.MulberryTab
 import com.example.ui.reader.ReaderActivity
 import com.example.ui.screens.desk.AddToDeskBottomSheet
+import com.example.ui.screens.library.MulberryDownloadBottomSheet
 import com.example.ui.theme.InterFamily
 import com.example.ui.theme.LocalMulberryColors
 import com.example.ui.theme.PoppinsFamily
@@ -669,40 +671,44 @@ fun LibraryScreen(
         }
     }
 
-    // 5. BOOK DETAIL BOTTOM SHEET
+    // 5. BOOK DETAIL & DOWNLOAD BOTTOM SHEET (Redesigned Gallery-Style Liquid Glass)
     selectedBook?.let { book ->
-        LiquidGlassModalBottomSheet(
-            onDismissRequest = { selectedBookId = null },
-            sheetState = bookSheetState
-        ) {
-            CompactBookDetailBottomSheetContent(
-                book = book,
-                downloadState = downloadState,
-                onDownloadClick = {
-                    viewModel.downloadBook(book)
-                },
-                onCancelDownloadClick = {
-                    viewModel.cancelDownload(book.slug.ifEmpty { "book_${book.id}" })
-                },
-                onOpenReaderClick = {
-                    selectedBookId = null
-                    val verifiedPath = book.binFilePath.takeIf { it.isNotBlank() && File(it).exists() }
-                        ?: com.example.util.MulberryStorageManager.getBinFileForBook(context, book.slug).takeIf { it.exists() }?.absolutePath
-                        ?: book.uriString.takeIf { it.isNotBlank() }
-                        ?: File(File(context.filesDir, "vault"), "${book.slug}.bin").takeIf { it.exists() }?.absolutePath
-                        ?: ""
+        MulberryDownloadBottomSheet(
+            book = book,
+            sheetState = bookSheetState,
+            downloadState = downloadState,
+            onDownloadClick = {
+                viewModel.downloadBook(book)
+            },
+            onCancelDownloadClick = {
+                viewModel.cancelDownload(book.slug.ifEmpty { "book_${book.id}" })
+            },
+            onOpenBookClick = {
+                selectedBookId = null
+                val verifiedPath = book.binFilePath.takeIf { it.isNotBlank() && File(it).exists() }
+                    ?: com.example.util.MulberryStorageManager.getBinFileForBook(context, book.slug).takeIf { it.exists() }?.absolutePath
+                    ?: book.uriString.takeIf { it.isNotBlank() }
+                    ?: File(File(context.filesDir, "vault"), "${book.slug}.bin").takeIf { it.exists() }?.absolutePath
+                    ?: ""
 
-                    ReaderActivity.launch(
-                        context = context,
-                        bookPath = verifiedPath,
-                        bookTitle = book.title,
-                        bookId = book.id,
-                        bookSlug = book.slug
-                    )
-                },
-                onDismiss = { selectedBookId = null }
-            )
-        }
+                ReaderActivity.launch(
+                    context = context,
+                    bookPath = verifiedPath,
+                    bookTitle = book.title,
+                    bookId = book.id,
+                    bookSlug = book.slug
+                )
+            },
+            onViewOnDeskClick = {
+                selectedBookId = null
+                viewModel.setTab(MulberryTab.DESK)
+            },
+            onRemoveDownloadConfirmed = {
+                viewModel.deleteDownloadedBook(book)
+                Toast.makeText(context, "Removed from offline shelf", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { selectedBookId = null }
+        )
     }
 
     if (showProfileModal) {
@@ -1429,284 +1435,6 @@ private fun ProfSelectionBottomSheetContent(
         }
 
         Spacer(modifier = Modifier.height(6.dp))
-    }
-}
-
-/**
- * Compact Bottom Sheet displaying book details, download progress, and instant read action.
- */
-@Composable
-private fun CompactBookDetailBottomSheetContent(
-    book: BookEntity,
-    downloadState: DownloadProgressState,
-    onDownloadClick: () -> Unit,
-    onCancelDownloadClick: () -> Unit = {},
-    onOpenReaderClick: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = LocalMulberryColors.current
-    val context = LocalContext.current
-
-    val isThisDownloading = downloadState is DownloadProgressState.Downloading &&
-            (downloadState.bookSlug == book.slug || downloadState.bookSlug == "book_${book.id}")
-    val downloadProgress = if (isThisDownloading) (downloadState as DownloadProgressState.Downloading).progressPercent else 0
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 12.dp)
-            .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        // Book Header (Cover + Info)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top
-        ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = colors.borderSubtle,
-                modifier = Modifier
-                    .width(72.dp)
-                    .height(100.dp)
-            ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(book.coverUrl)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = "Cover of ${book.title}",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            Spacer(modifier = Modifier.width(16.dp))
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = book.title,
-                    fontFamily = PoppinsFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    text = book.author.ifEmpty { "Faculty Edition" },
-                    fontFamily = InterFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp,
-                    color = colors.textSecondary
-                )
-
-                Text(
-                    text = "${book.edition.ifEmpty { "General Edition" }} · ${book.prof.ifEmpty { "MBBS Core" }}",
-                    fontFamily = InterFamily,
-                    fontSize = 12.sp,
-                    color = colors.textSecondary.copy(alpha = 0.8f)
-                )
-
-                val specs = buildList {
-                    if (book.pageCount > 1) add("${book.pageCount} Pages")
-                    if (book.sizeMb > 0) add("${book.sizeMb} MB")
-                    if (book.uploader.isNotBlank()) add("By ${book.uploader}")
-                }.joinToString(" · ")
-
-                if (specs.isNotBlank()) {
-                    Text(
-                        text = specs,
-                        fontFamily = InterFamily,
-                        fontSize = 11.sp,
-                        color = colors.textSecondary.copy(alpha = 0.7f)
-                    )
-                }
-            }
-        }
-
-        // Tag Pills
-        if (book.tagsCsv.isNotBlank()) {
-            val tags = book.tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(5)
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(tags) { tag ->
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = colors.borderSubtle.copy(alpha = 0.5f)
-                    ) {
-                        Text(
-                            text = tag,
-                            fontFamily = InterFamily,
-                            fontSize = 11.sp,
-                            color = colors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider(color = colors.borderSubtle, thickness = 0.5.dp)
-
-        val animatedProgress by androidx.compose.animation.core.animateFloatAsState(
-            targetValue = (downloadProgress / 100f).coerceIn(0f, 1f),
-            animationSpec = tween(durationMillis = 180),
-            label = "download_progress_fill"
-        )
-
-        // Action Buttons with Crossfade animation keyed only on high-level state (no flicker on progress ticks)
-        Crossfade(
-            targetState = Pair(book.isDownloaded, isThisDownloading),
-            label = "BottomActionCrossfade"
-        ) { (isDownloaded, isDownloading) ->
-            when {
-                isDownloading -> {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Downloading to Shelf...",
-                                fontFamily = InterFamily,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.primary
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "$downloadProgress%",
-                                    fontFamily = InterFamily,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.primary
-                                )
-                                TextButton(
-                                    onClick = onCancelDownloadClick,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("btn_cancel_download_sheet")
-                                ) {
-                                    Icon(
-                                        imageVector = FluentIcons.Dismiss24Regular,
-                                        contentDescription = "Cancel download",
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Cancel",
-                                        fontFamily = InterFamily,
-                                        fontSize = 12.sp,
-                                        color = colors.textSecondary
-                                    )
-                                }
-                            }
-                        }
-                        LinearProgressIndicator(
-                            progress = { animatedProgress },
-                            color = colors.primary,
-                            trackColor = colors.borderSubtle,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                        )
-                    }
-                }
-                isDownloaded -> {
-                    LiquidGlassButton(
-                        onClick = onOpenReaderClick,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("btn_read_book_sheet")
-                    ) {
-                        Icon(
-                            imageVector = FluentIcons.Book24Filled,
-                            contentDescription = "Read",
-                            tint = colors.onPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        val hasProgress = book.lastReadTimestamp > 0L || book.lastReadPage > 1 || book.progressPercent > 0
-                        Text(
-                            text = if (hasProgress) "Read Textbook (Page ${book.lastReadPage})" else "Read Textbook",
-                            fontFamily = PoppinsFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
-                            color = colors.onPrimary
-                        )
-                    }
-                }
-                else -> {
-                    LiquidGlassButton(
-                        onClick = onDownloadClick,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("btn_download_book_sheet")
-                    ) {
-                        Icon(
-                            imageVector = FluentIcons.ArrowDownload24Regular,
-                            contentDescription = "Download",
-                            tint = colors.onPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        val sizeText = if (book.sizeMb > 0) " (${book.sizeMb} MB)" else ""
-                        Text(
-                            text = "Download to Shelf$sizeText",
-                            fontFamily = PoppinsFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
-                            color = colors.onPrimary
-                        )
-                    }
-                }
-            }
-        }
-
-        // Secondary Close Button
-        LiquidGlassOutlinedButton(
-            onClick = onDismiss,
-            shape = RoundedCornerShape(14.dp),
-            contentColor = colors.textSecondary,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-        ) {
-            Icon(
-                imageVector = FluentIcons.Dismiss24Regular,
-                contentDescription = "Close",
-                tint = colors.textSecondary,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Close",
-                fontFamily = InterFamily,
-                fontSize = 13.sp,
-                color = colors.textSecondary
-            )
-        }
     }
 }
 

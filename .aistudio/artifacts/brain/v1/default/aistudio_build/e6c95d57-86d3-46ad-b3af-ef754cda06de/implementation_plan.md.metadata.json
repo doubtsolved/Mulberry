@@ -1,6 +1,6 @@
 {
-  "summary":  "Plan to upgrade all modal bottom sheets themselves with richer translucent Liquid Glass optics and convert every button inside all modal sheets universally to Liquid Glass buttons.",
-  "updatedAt":  "2026-12-21T13:44:46.062405109Z",
+  "summary":  "Fix plan to ensure book preview images always sync from fresh catalog.json, persist cleanly across Room upgrades without overwriting, retry on open when empty, and render visibly inside the book modal sheet with reliable horizontal scrolling.",
+  "updatedAt":  "2026-12-25T19:26:09.074149410Z",
   "requestFeedback":  true,
   "userFacing":  true
 }

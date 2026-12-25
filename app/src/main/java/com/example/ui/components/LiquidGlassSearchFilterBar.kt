@@ -7,6 +7,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -97,32 +98,41 @@ fun LiquidGlassSearchFilterBar(
     val colors = LocalMulberryColors.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
     var isInputFocused by remember { mutableStateOf(false) }
 
     val effectiveExpanded = isExpanded || query.isNotEmpty()
-    val progress by animateFloatAsState(
+    val rawProgress by animateFloatAsState(
         targetValue = if (effectiveExpanded) 1f else 0f,
         animationSpec = spring(
-            dampingRatio = 0.84f,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "SearchFilterExpandProgress"
     )
+    // Strictly clamp progress to [0f, 1f] so interpolated padding, gaps, and sizes can never go negative
+    val progress = rawProgress.coerceIn(0f, 1f)
 
-    // Focus input when explicitly expanded
-    LaunchedEffect(isExpanded) {
-        if (isExpanded) {
-            delay(140)
-            runCatching { focusRequester.requestFocus() }
-            keyboardController?.show()
+    // Focus input when explicitly expanded; clear focus safely if externally collapsed
+    LaunchedEffect(effectiveExpanded) {
+        if (effectiveExpanded) {
+            if (isExpanded) {
+                delay(140)
+                runCatching { focusRequester.requestFocus() }
+                keyboardController?.show()
+            }
+        } else {
+            isInputFocused = false
+            runCatching { focusManager.clearFocus(force = true) }
+            keyboardController?.hide()
         }
     }
 
     // Auto-condense when list scrolls with an empty expanded search bar
     LaunchedEffect(listScrollInProgress) {
         if (listScrollInProgress && isExpanded && query.isBlank()) {
-            focusManager.clearFocus()
+            runCatching { focusManager.clearFocus(force = true) }
             keyboardController?.hide()
             onExpandedChange(false)
         }
@@ -131,16 +141,28 @@ fun LiquidGlassSearchFilterBar(
     // Auto-condense when user taps outside with an empty expanded search bar
     LaunchedEffect(collapseSignal) {
         if (collapseSignal > 0 && isExpanded && query.isBlank()) {
-            focusManager.clearFocus()
+            runCatching { focusManager.clearFocus(force = true) }
             keyboardController?.hide()
             onExpandedChange(false)
         }
     }
 
+    val safeHorizontalPadding = horizontalPadding.coerceAtLeast(0.dp)
     val rowHeight = 48.dp
     val rowGap = 8.dp
     val collapsedSearchWidth = 48.dp
     val inlineGap = 8.dp
+
+    val collapsedInteractionSource = remember { MutableInteractionSource() }
+    val isCollapsedPressed by collapsedInteractionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (!effectiveExpanded && isCollapsedPressed) 0.94f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "SearchIconPressScale"
+    )
 
     BoxWithConstraints(
         modifier = modifier
@@ -148,20 +170,23 @@ fun LiquidGlassSearchFilterBar(
             .padding(vertical = 4.dp)
             .clipToBounds()
     ) {
-        val availableInnerWidth = (maxWidth - horizontalPadding * 2).coerceAtLeast(120.dp)
-        val totalHeight = lerp(rowHeight, rowHeight + rowGap + rowHeight, progress)
+        val availableInnerWidth = (maxWidth - safeHorizontalPadding * 2).coerceAtLeast(collapsedSearchWidth)
+        val totalHeight = lerp(rowHeight, rowHeight + rowGap + rowHeight, progress).coerceAtLeast(rowHeight)
 
-        val searchWidth = lerp(collapsedSearchWidth, availableInnerWidth, progress)
-        val filtersOffsetX = lerp(horizontalPadding + collapsedSearchWidth + inlineGap, 0.dp, progress)
+        val searchWidth = lerp(collapsedSearchWidth, availableInnerWidth, progress).coerceAtLeast(collapsedSearchWidth)
+        val filtersOffsetX = lerp(safeHorizontalPadding + collapsedSearchWidth + inlineGap, 0.dp, progress)
         val filtersOffsetY = lerp(0.dp, rowHeight + rowGap, progress)
         val filtersWidth = lerp(
-            (maxWidth - horizontalPadding - collapsedSearchWidth - inlineGap).coerceAtLeast(48.dp),
+            (maxWidth - safeHorizontalPadding - collapsedSearchWidth - inlineGap).coerceAtLeast(48.dp),
             maxWidth,
             progress
-        )
-        val filtersStartPad = lerp(4.dp, horizontalPadding, progress)
+        ).coerceAtLeast(48.dp)
+        val filtersStartPad = lerp(4.dp, safeHorizontalPadding, progress).coerceAtLeast(0.dp)
 
         val inputAlpha = ((progress - 0.16f) / 0.54f).coerceIn(0f, 1f)
+        val rowStartPad = lerp(14.dp, 16.dp, progress).coerceAtLeast(0.dp)
+        val rowEndPad = lerp(0.dp, 4.dp, progress).coerceAtLeast(0.dp)
+        val iconSpacerWidth = lerp(0.dp, 10.dp, progress).coerceAtLeast(0.dp)
 
         Box(
             modifier = Modifier
@@ -171,7 +196,7 @@ fun LiquidGlassSearchFilterBar(
             // 1. CONTINUOUSLY SHIFTING FILTER PILLS ROW (same LazyRow preserves scroll position)
             if (filterItems.isNotEmpty()) {
                 LazyRow(
-                    contentPadding = PaddingValues(start = filtersStartPad, end = horizontalPadding),
+                    contentPadding = PaddingValues(start = filtersStartPad, end = safeHorizontalPadding),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -194,22 +219,17 @@ fun LiquidGlassSearchFilterBar(
                 }
             }
 
-            // 2. EXPANDABLE LIQUID GLASS SEARCH PILL / ICON
+            // 2. EXPANDABLE LIQUID GLASS SEARCH PILL / ICON (stable modifier chain prevents GPU backdrop teardown)
             val isSearchHighlighted = effectiveExpanded || isInputFocused
             Box(
                 modifier = Modifier
-                    .offset(x = horizontalPadding, y = 0.dp)
+                    .offset(x = safeHorizontalPadding, y = 0.dp)
                     .width(searchWidth)
                     .height(rowHeight)
-                    .then(
-                        if (!effectiveExpanded) {
-                            Modifier
-                                .liquidGlassPress(onClick = { onExpandedChange(true) })
-                                .testTag(searchButtonTestTag)
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                    }
                     .liquidGlass(
                         preset = if (isSearchHighlighted) LiquidGlassPreset.ACTIVE_PILL else LiquidGlassPreset.SECONDARY,
                         shape = CircleShape
@@ -219,10 +239,7 @@ fun LiquidGlassSearchFilterBar(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(
-                            start = lerp(14.dp, 16.dp, progress),
-                            end = lerp(0.dp, 4.dp, progress)
-                        ),
+                        .padding(start = rowStartPad, end = rowEndPad),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -233,7 +250,7 @@ fun LiquidGlassSearchFilterBar(
                     )
 
                     if (progress > 0.08f) {
-                        Spacer(modifier = Modifier.width(lerp(0.dp, 10.dp, progress)))
+                        Spacer(modifier = Modifier.width(iconSpacerWidth))
 
                         Box(
                             modifier = Modifier
@@ -250,7 +267,7 @@ fun LiquidGlassSearchFilterBar(
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(
                                     onSearch = {
-                                        focusManager.clearFocus()
+                                        runCatching { focusManager.clearFocus(force = true) }
                                         keyboardController?.hide()
                                         if (query.isBlank()) {
                                             onExpandedChange(false)
@@ -291,7 +308,7 @@ fun LiquidGlassSearchFilterBar(
                                     if (query.isNotEmpty()) {
                                         onQueryChange("")
                                     } else {
-                                        focusManager.clearFocus()
+                                        runCatching { focusManager.clearFocus(force = true) }
                                         keyboardController?.hide()
                                         onExpandedChange(false)
                                     }
@@ -310,6 +327,27 @@ fun LiquidGlassSearchFilterBar(
                             }
                         }
                     }
+                }
+
+                // Stable collapsed tap overlay so drawBackdrop never gets recreated when expanding/collapsing
+                if (!effectiveExpanded) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = collapsedInteractionSource,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = {
+                                    haptic.performHapticFeedback(
+                                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
+                                    )
+                                    onExpandedChange(true)
+                                }
+                            )
+                            .testTag(searchButtonTestTag)
+                    )
                 }
             }
         }

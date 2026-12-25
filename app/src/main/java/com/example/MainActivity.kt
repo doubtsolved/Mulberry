@@ -56,6 +56,7 @@ import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.PermissionGatewayScreen
 import com.example.ui.screens.desk.DeskRootScreen
+import com.example.ui.screens.explore.ExploreScreen
 import com.example.ui.theme.LocalMulberryColors
 import com.example.ui.theme.MulberryTheme
 import com.example.util.PermissionUtils
@@ -84,6 +85,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val viewModel: MulberryViewModel by viewModels()
     private val settingsViewModel: com.example.viewmodel.SettingsViewModel by viewModels()
+    private var pendingDeepLinkBookId by mutableStateOf<String?>(null)
 
     private val manageStorageLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -107,6 +109,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            extractDeepLinkBookId(intent)
+        }
         handlePushNotificationIntent(intent)
 
         setContent {
@@ -161,7 +166,18 @@ class MainActivity : ComponentActivity() {
                         label = "PermissionGateTransition"
                     ) { granted ->
                         if (granted) {
-                            MulberryApp(viewModel = viewModel)
+                            MulberryApp(
+                                viewModel = viewModel,
+                                pendingDeepLinkBookId = pendingDeepLinkBookId,
+                                onConsumeDeepLinkBookId = {
+                                    pendingDeepLinkBookId = null
+                                    if (intent?.action == Intent.ACTION_VIEW &&
+                                        intent?.data?.scheme.equals("mulberry", ignoreCase = true)
+                                    ) {
+                                        intent.data = null
+                                    }
+                                }
+                            )
                         } else {
                             PermissionGatewayScreen(
                                 onAllPermissionsGranted = {
@@ -204,7 +220,19 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        extractDeepLinkBookId(intent)
         handlePushNotificationIntent(intent)
+    }
+
+    private fun extractDeepLinkBookId(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val data = intent.data ?: return
+        if (!data.scheme.equals("mulberry", ignoreCase = true)) return
+        if (!data.host.equals("book", ignoreCase = true)) return
+        val bookId = data.lastPathSegment?.trim()
+        if (!bookId.isNullOrBlank()) {
+            pendingDeepLinkBookId = bookId
+        }
     }
 
     private fun handlePushNotificationIntent(intent: Intent?) {
@@ -232,11 +260,12 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Priority 3: Destination Tab (e.g. "desk", "library", "settings")
+        // Priority 3: Destination Tab (e.g. "desk", "library", "explore", "settings")
         val destination = extras.getString("destination") ?: extras.getString("tab") ?: extras.getString("route")
         if (!destination.isNullOrBlank()) {
             when {
                 destination.contains("desk", ignoreCase = true) || destination.contains("agenda", ignoreCase = true) -> viewModel.setTab(MulberryTab.DESK)
+                destination.contains("explore", ignoreCase = true) -> viewModel.setTab(MulberryTab.EXPLORE)
                 destination.contains("setting", ignoreCase = true) -> viewModel.setTab(MulberryTab.SETTINGS)
                 destination.contains("library", ignoreCase = true) -> viewModel.setTab(MulberryTab.LIBRARY)
             }
@@ -246,7 +275,11 @@ class MainActivity : ComponentActivity() {
 
 @androidx.compose.material3.ExperimentalMaterial3Api
 @Composable
-fun MulberryApp(viewModel: MulberryViewModel) {
+fun MulberryApp(
+    viewModel: MulberryViewModel,
+    pendingDeepLinkBookId: String? = null,
+    onConsumeDeepLinkBookId: () -> Unit = {}
+) {
     RequestNotificationPermissionEffect()
     val context = LocalContext.current
     val currentTab by viewModel.currentTab.collectAsState()
@@ -256,6 +289,43 @@ fun MulberryApp(viewModel: MulberryViewModel) {
     val currentBook by viewModel.currentReadingBook.collectAsState()
     val activeBreadcrumbs by viewModel.activeBreadcrumbs.collectAsState()
     val activeFolderFilter by viewModel.activeFolderFilter.collectAsState()
+    val allBooks by viewModel.allBooks.collectAsState()
+    val isSyncing by viewModel.isSyncing.collectAsState()
+
+    // Deferred deep-link lookup waits for catalog data before opening or reporting missing book
+    LaunchedEffect(pendingDeepLinkBookId, allBooks, isSyncing) {
+        val targetId = pendingDeepLinkBookId?.trim()
+        if (targetId.isNullOrBlank()) return@LaunchedEffect
+
+        if (allBooks.isNotEmpty()) {
+            val matchedBook = allBooks.find { it.slug == targetId }
+                ?: allBooks.find { it.id.toString() == targetId }
+            if (matchedBook != null) {
+                viewModel.setTab(MulberryTab.LIBRARY)
+                viewModel.setPendingNotificationBookSlug(
+                    matchedBook.slug.ifEmpty { matchedBook.id.toString() }
+                )
+                onConsumeDeepLinkBookId()
+            } else if (!isSyncing) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.deep_link_book_not_found),
+                    Toast.LENGTH_SHORT
+                ).show()
+                onConsumeDeepLinkBookId()
+            }
+        } else if (!isSyncing) {
+            // Allow cold-start Room emission or initial sync trigger a brief window before reporting missing
+            viewModel.refreshLibrary()
+            delay(2500L)
+            Toast.makeText(
+                context,
+                context.getString(R.string.deep_link_book_not_found),
+                Toast.LENGTH_SHORT
+            ).show()
+            onConsumeDeepLinkBookId()
+        }
+    }
 
     var lastBackPressTime by remember { mutableLongStateOf(0L) }
 
@@ -387,6 +457,9 @@ fun MulberryApp(viewModel: MulberryViewModel) {
                                     viewModel = viewModel,
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                MulberryTab.EXPLORE -> ExploreScreen(
+                                    modifier = Modifier.fillMaxSize()
+                                )
                                 MulberryTab.SETTINGS -> SettingsScreen(
                                     viewModel = viewModel,
                                     modifier = Modifier.fillMaxSize()
@@ -416,6 +489,9 @@ fun MulberryApp(viewModel: MulberryViewModel) {
                             )
                             MulberryTab.LIBRARY -> LibraryScreen(
                                 viewModel = viewModel,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            MulberryTab.EXPLORE -> ExploreScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
                             MulberryTab.SETTINGS -> SettingsScreen(

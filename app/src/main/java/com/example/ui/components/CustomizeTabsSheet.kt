@@ -256,7 +256,9 @@ fun CustomizeTabsSheet(
                                             fontFamily = InterFamily,
                                             fontWeight = if (isFirst) FontWeight.SemiBold else FontWeight.Normal,
                                             fontSize = 10.sp,
-                                            color = if (isFirst) colors.primary else colors.textSecondary
+                                            color = if (isFirst) colors.primary else colors.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }

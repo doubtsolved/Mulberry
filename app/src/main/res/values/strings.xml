@@ -1,3 +1,24 @@
 <resources>
     <string name="app_name">Mulberry</string>
+    <string name="deep_link_book_not_found">Book not found in the current catalog</string>
+    <string name="share_book_error">No app available to share this book</string>
+
+    <!-- Explore Tab -->
+    <string name="nav_tab_explore">Explore</string>
+    <string name="explore_title">Explore</string>
+    <string name="explore_coming_soon_badge">Coming soon</string>
+    <string name="explore_coming_soon_headline">A quieter space to stay curious</string>
+    <string name="explore_coming_soon_note">This space is being crafted for productive refreshment — reading the latest research work, thoughtful articles, browsing interactive simulations, and much more.</string>
+    <string name="explore_pillars_section_title">What is taking shape</string>
+    <string name="explore_pillar_upcoming">Upcoming</string>
+    <string name="explore_pillar_research_title">Latest Research</string>
+    <string name="explore_pillar_research_desc">Fresh papers and concise visual digests curated for deep learners.</string>
+    <string name="explore_pillar_articles_title">Curated Articles</string>
+    <string name="explore_pillar_articles_desc">Calm, distraction-free essays across science, design, and ideas.</string>
+    <string name="explore_pillar_simulations_title">Simulations</string>
+    <string name="explore_pillar_simulations_desc">Interactive models to explore concepts hands-on at your own pace.</string>
+    <string name="explore_pillar_refresh_title">Productive Breaks</string>
+    <string name="explore_pillar_refresh_desc">Short mindful resets between intense study and reading blocks.</string>
+    <string name="explore_animation_cd">Orbital knowledge nodes animation previewing Explore</string>
+    <string name="explore_compass_cd">Explore compass emblem</string>
 </resources>

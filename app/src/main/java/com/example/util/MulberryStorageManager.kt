@@ -6,6 +6,8 @@ import android.util.Log
 import com.example.data.MulberryDatabase
 import com.example.data.dao.BookDao
 import com.example.data.model.BookEntity
+import com.example.data.model.encodePreviewUrls
+import com.example.data.model.previewUrls
 import com.example.data.schedule.model.BookReadingState
 import com.example.data.schedule.model.ReadingActivityLog
 import com.example.data.schedule.model.ReadingHistoryIndex
@@ -44,6 +46,7 @@ data class DownloadedBookMetadata(
     @SerializedName("totalPages") val totalPages: Int = 0,
     @SerializedName("sizeMb") val sizeMb: Double = 0.0,
     @SerializedName("coverUrl") val coverUrl: String = "",
+    @SerializedName("previewUrls") val previewUrls: List<String>? = null,
     @SerializedName("fileName") val fileName: String,
     @SerializedName("localPath") val localPath: String,
     @SerializedName("fileSizeBytes") val fileSizeBytes: Long = 0L,
@@ -778,6 +781,7 @@ object MulberryStorageManager {
                 pageCount = meta.totalPages.coerceAtLeast(1),
                 sizeMb = meta.sizeMb,
                 coverUrl = meta.coverUrl,
+                previewUrlsCsv = encodePreviewUrls(meta.previewUrls),
                 binFilePath = meta.localPath,
                 isDownloaded = true
             )
@@ -840,6 +844,7 @@ object MulberryStorageManager {
             totalPages = book.pageCount,
             sizeMb = if (book.sizeMb > 0.0) book.sizeMb else (binFile.length() / (1024.0 * 1024.0)),
             coverUrl = book.coverUrl,
+            previewUrls = book.previewUrls,
             fileName = binFile.name,
             localPath = binFile.absolutePath,
             fileSizeBytes = binFile.length(),
